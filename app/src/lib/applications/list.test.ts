@@ -6,8 +6,8 @@ import {
   isPreliminary,
   needsReason,
   updateApplications,
-  withStatus,
 } from "./list.ts";
+import { applyView, emptyView } from "./table-view.ts";
 
 const application = (id: string, status: string, released = false) => ({
   id,
@@ -19,6 +19,8 @@ const application = (id: string, status: string, released = false) => ({
   version: 1,
   decision_released_at: released ? "2026-12-08T00:00:00Z" : null,
 });
+const showOnly = (applications: Parameters<typeof applyView>[0], status: string) =>
+  applyView(applications, [], { ...emptyView(), statuses: status ? [status] : null });
 const ids = (applications: { id: string }[]) => applications.map(({ id }) => id);
 
 const listed = [
@@ -28,7 +30,7 @@ const listed = [
 ];
 
 void test("updates applications in place when unfiltered", () => {
-  const updated = withStatus(
+  const updated = showOnly(
     updateApplications(listed, [application("b", "accepted"), application("c", "rejected")]),
     "",
   );
@@ -42,10 +44,10 @@ void test("updates applications in place when unfiltered", () => {
 void test("hides an application that leaves the filter and restores its position when it returns", () => {
   const accepted = listed.map(({ id }) => application(id, "accepted"));
   const rejected = updateApplications(accepted, [application("b", "rejected")]);
-  assert.deepEqual(ids(withStatus(rejected, "accepted")), ["a", "c"]);
+  assert.deepEqual(ids(showOnly(rejected, "accepted")), ["a", "c"]);
 
   const restored = updateApplications(rejected, [application("b", "accepted")]);
-  assert.deepEqual(ids(withStatus(restored, "accepted")), ["a", "b", "c"]);
+  assert.deepEqual(ids(showOnly(restored, "accepted")), ["a", "b", "c"]);
 });
 
 void test("ignores an application that isn't listed", () => {

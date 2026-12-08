@@ -1,30 +1,35 @@
 <script lang="ts">
-  import { goto } from "$app/navigation";
   import { page } from "$app/state";
   import { api } from "$lib/api/client";
   import type { components } from "$lib/api/schema";
+  import { decidable, describeStatuses, isPreliminary, isReleased, needsReason, updateApplications } from "$lib/applications/list";
+  import { plainPrompt } from "$lib/forms/formatted-text";
   import {
-    decidable,
-    describeStatuses,
-    isPreliminary,
-    isReleased,
-    needsReason,
-    updateApplications,
-    withStatus,
-  } from "$lib/applications/list";
+    applyView,
+    choiceValues,
+    displayAnswer,
+    emptyView,
+    type FieldFilter,
+    filterKind,
+    isFilterActive,
+    nextSort,
+    type Question,
+    restoreView,
+    serializeView,
+    type SortColumn,
+    statuses,
+    type TableView,
+    toggleValue,
+    viewStorageKey,
+  } from "$lib/applications/table-view";
   import ApplicationReview from "$lib/components/organizer/ApplicationReview.svelte";
 
   type Application = components["schemas"]["Application"];
-  type Field = components["schemas"]["Field"];
-
-  const statuses = ["pending", "accepted", "waitlisted", "rejected", "withdrawn"];
 
   let applications = $state<Application[] | null>(null);
   let failure = $state<string | null>(null);
 
   const slug = $derived(page.params.slug ?? "");
-  const status = $derived(page.url.searchParams.get("status") ?? "");
-  const visible = $derived(applications && withStatus(applications, status));
 
   const messages: Record<number, string> = {
     401: "Sign in to view applications.",
@@ -32,11 +37,10 @@
     404: "This hackathon doesn't exist or is no longer active.",
   };
 
-  // Every application is loaded so that "Release all" can count those hidden by the filter.
   async function load(slug: string) {
+    checked = [];
     applications = null;
     failure = null;
-    checked = [];
 
     try {
       const { data, response } = await api.GET("/api/hackathons/{slug}/applications", {
@@ -54,16 +58,69 @@
     void load(slug);
   });
 
-  function filter(event: Event) {
-    const value = (event.currentTarget as HTMLSelectElement).value;
-    checked = [];
-    const url = new URL(page.url);
-    if (value) url.searchParams.set("status", value);
-    else url.searchParams.delete("status");
-    void goto(url, { replaceState: true, keepFocus: true, noScroll: true });
-  }
+  // Questions organizers can add as table columns or CSV answers. File questions are left out.
+  let questions = $state<Question[]>([]);
+  let questionsError = $state<string | null>(null);
+  let confirmationDeadline = $state<string | null>(null);
+  let chosen = $state<string[]>([]);
+  let view = $state<TableView>(emptyView());
+  let viewSaving = $state(false);
+  let viewError = $state<string | null>(null);
 
-  let statusFilter: HTMLSelectElement | undefined = $state();
+  $effect(() => {
+    const current = slug;
+    chosen = [];
+    questions = [];
+    questionsError = null;
+    confirmationDeadline = null;
+    view = emptyView();
+    viewSaving = false;
+    viewError = null;
+
+    void api
+      .GET("/api/hackathons/{slug}", { params: { path: { slug: current } } })
+      .then(({ data }) => {
+        if (current !== slug) return;
+        if (!data) {
+          questionsError = "Couldn't load the form questions. Reload to add answer columns or export answers.";
+          return;
+        }
+
+        confirmationDeadline = data.settings.confirmation_deadline ?? null;
+        questions = (data.settings.application_schema.sections ?? [])
+          .flatMap((section) => section.rows.flat())
+          .filter((field) => field.type !== "file" && field.type !== "display_text");
+
+        try {
+          view = restoreView(localStorage.getItem(viewStorageKey(current)), questions);
+          viewSaving = true;
+        } catch {
+          viewError = "Your browser blocked saving table views, so changes last only until you leave this page.";
+        }
+      })
+      .catch(() => {
+        questionsError = "Couldn't reach the server to load the form questions.";
+      });
+  });
+
+  $effect(() => {
+    if (!viewSaving) return;
+
+    const saved = serializeView(view);
+    try {
+      localStorage.setItem(viewStorageKey(slug), saved);
+    } catch {
+      viewError = "Couldn't save this table view in your browser, so changes last only until you leave this page.";
+    }
+  });
+
+  const columns = $derived(
+    view.columns.flatMap((id) => questions.filter((question) => question.id === id)),
+  );
+  const visible = $derived(applications ? applyView(applications, questions, view) : []);
+  const fieldFiltered = $derived(Object.values(view.filters).some(isFilterActive));
+
+  let statusFilter: HTMLButtonElement | undefined = $state();
   let reviewDialog: HTMLDialogElement | undefined = $state();
   let selected = $state<string | null>(null);
   let deciding = $state(false);
@@ -86,39 +143,78 @@
     // The close event arrives late, so the dialog may already show another applicant.
     if (reviewDialog?.open) return;
 
-    // The browser returns focus to the applicant's link unless the filter now hides it.
-    if (!visible?.some((application) => application.user_id === selected)) {
+    // The browser returns focus to the applicant's link unless the filters now hide it.
+    if (!visible.some((application) => application.user_id === selected)) {
       statusFilter?.focus({ preventScroll: true });
     }
 
     selected = null;
   }
 
-  // Questions organizers can add to the CSV. Name, email and status are always included.
-  let questions = $state<Field[]>([]);
-  let confirmationDeadline = $state<string | null>(null);
-  let chosen = $state<string[]>([]);
+  function sortBy(column: SortColumn) {
+    view.sort = nextSort(view.sort, column);
+  }
+
+  function ariaSort(column: SortColumn) {
+    if (view.sort?.column !== column) return undefined;
+    return view.sort.direction === "asc" ? "ascending" : "descending";
+  }
+
+  function toggleColumn(question: Question) {
+    if (!view.columns.includes(question.id)) {
+      view.columns.push(question.id);
+      return;
+    }
+
+    view.columns = view.columns.filter((id) => id !== question.id);
+    delete view.filters[question.id];
+    if (view.sort?.column === `field:${question.id}`) view.sort = null;
+  }
+
+  function setFilter(id: string, filter: FieldFilter | null) {
+    if (filter) view.filters[id] = filter;
+    else delete view.filters[id];
+  }
+
+  function toggleChoice(question: Question, value: string) {
+    const current = view.filters[question.id];
+    const all = choiceValues(question).map((choice) => choice.value);
+    const values = toggleValue(current?.kind === "choices" ? current.values : null, value, all);
+    setFilter(question.id, values && { kind: "choices", values });
+  }
+
+  function setBound(id: string, bound: "min" | "max", value: number) {
+    const current = view.filters[id];
+    const range = current?.kind === "range" ? current : { kind: "range" as const, min: null, max: null };
+    setFilter(id, { ...range, [bound]: Number.isFinite(value) ? value : null });
+  }
+
+  function clearFilters() {
+    view.statuses = null;
+    view.filters = {};
+  }
+
+  // Popovers open in the top layer, so line each one up under the button that opened it.
+  function place(event: ToggleEvent) {
+    if (event.newState !== "open") return;
+
+    const menu = event.currentTarget as HTMLElement;
+    const button = document.querySelector(`[popovertarget="${menu.id}"]`);
+    if (!button) return;
+
+    const rect = button.getBoundingClientRect();
+    menu.style.top = `${rect.bottom + 4}px`;
+    menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 8))}px`;
+  }
+
   let exporting = $state(false);
   let exportError = $state<string | null>(null);
 
-  $effect(() => {
-    chosen = [];
-    void api
-      .GET("/api/hackathons/{slug}", { params: { path: { slug } } })
-      .then(({ data }) => {
-        if (data) {
-          confirmationDeadline = data.settings.confirmation_deadline ?? null;
-          questions = (data.settings.application_schema.sections ?? [])
-            .flatMap((section) => section.rows.flat())
-            .filter((field) => field.type !== "file" && field.type !== "display_text");
-        } else {
-          exportError = "Couldn't load the form questions. Reload to add answers to the export.";
-        }
-      })
-      .catch(() => {
-        exportError = "Couldn't reach the server to load the form questions.";
-      });
-  });
+  // The CSV can limit rows to one status but can't apply the table's other filters.
+  const exportStatus = $derived(view.statuses?.length === 1 ? view.statuses[0] : null);
+  const exportMatchesTable = $derived(
+    !fieldFiltered && (view.statuses === null || exportStatus !== null),
+  );
 
   async function exportCsv() {
     exporting = true;
@@ -127,7 +223,10 @@
     try {
       const { data, error, response } = await api.POST("/api/hackathons/{slug}/applications/export", {
         params: { path: { slug } },
-        body: { fields: questions.map((field) => field.id).filter((id) => chosen.includes(id)), status: status || null },
+        body: {
+          fields: questions.map((field) => field.id).filter((id) => chosen.includes(id)),
+          status: exportStatus,
+        },
         parseAs: "blob",
       });
 
@@ -152,10 +251,15 @@
     }
   }
 
+  const capitalize = (text: string) => text[0].toUpperCase() + text.slice(1);
+
+  const formatTime = (iso: string) =>
+    new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   // User IDs of the rows checked for a bulk action.
   let checked = $state<string[]>([]);
-  const selectedRows = $derived(visible?.filter((application) => checked.includes(application.user_id)) ?? []);
-  const allChecked = $derived(selectedRows.length > 0 && selectedRows.length === visible?.length);
+  const checkedRows = $derived(new Set(checked));
+  const selectedRows = $derived(visible.filter((application) => checkedRows.has(application.user_id)));
+  const allChecked = $derived(selectedRows.length > 0 && selectedRows.length === visible.length);
   const unreleased = $derived(applications?.filter(isPreliminary) ?? []);
   const acceptClosed = $derived(
     confirmationDeadline != null && new Date(confirmationDeadline).getTime() <= Date.now(),
@@ -163,7 +267,7 @@
 
   function checkAll(event: Event) {
     const on = (event.currentTarget as HTMLInputElement).checked;
-    checked = on ? (visible ?? []).map((application) => application.user_id) : [];
+    checked = on ? visible.map((application) => application.user_id) : [];
   }
 
   const decisions = [
@@ -265,26 +369,40 @@
     bulkDialog?.close();
     void load(slug);
   }
-
-  const formatTime = (iso: string) =>
-    new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 </script>
+
+{#snippet sortButton(column: SortColumn, label: string)}
+  <button type="button" class="sort" class:sorted={view.sort?.column === column} onclick={() => sortBy(column)}>
+    {label}
+    <svg class="arrow" class:desc={view.sort?.column === column && view.sort.direction === "desc"} viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+      <path d="M8 3l5 6H3z" fill="currentColor" />
+    </svg>
+  </button>
+{/snippet}
+
+{#snippet filterIcon()}
+  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+    <path d="M2 3h12l-4.5 5.5V13l-3-1.5v-3z" fill="currentColor" />
+  </svg>
+{/snippet}
+
+{#snippet menuButton(menu: string, label: string, active: boolean)}
+  <button type="button" class="icon" class:active popovertarget={menu} aria-label="Filter {label}" title="Filter {label}">
+    {@render filterIcon()}
+  </button>
+{/snippet}
 
 <h1>Applications</h1>
 
-<label class="filter">
-  Status
-  <select bind:this={statusFilter} value={status} onchange={filter}>
-    <option value="">All submitted</option>
-    {#each statuses as option (option)}
-      <option value={option}>{option[0].toUpperCase() + option.slice(1)}</option>
-    {/each}
-  </select>
-</label>
-
 <details class="export">
   <summary>Export CSV</summary>
-  <p>Includes name, email and status{status ? ` for ${status} applications` : ""}. Add answers:</p>
+  <p>
+    Includes name, email and status{exportStatus ? ` for ${exportStatus} applications` : ""}.
+    {#if !exportMatchesTable}
+      The CSV can only filter by one status, so it leaves out the table's other filters.
+    {/if}
+    Add answers:
+  </p>
   {#each questions as question (question.id)}
     <label class="check">
       <input type="checkbox" value={question.id} bind:group={chosen} />
@@ -296,6 +414,9 @@
     {exporting ? "Exporting..." : "Download CSV"}
   </button>
 </details>
+
+{#if questionsError}<p role="alert">{questionsError}</p>{/if}
+{#if viewError}<p role="alert">{viewError}</p>{/if}
 
 {#if notice}<p role="status" class="notice">{notice}</p>{/if}
 
@@ -330,13 +451,18 @@
 
 {#if failure}
   <p role="alert">{failure}</p>
-{:else if visible === null}
+{:else if applications === null}
   <p role="status">Loading applications...</p>
-{:else if visible.length === 0}
-  <p role="status">
-    {status ? `No ${status} applications.` : "No submitted applications yet."}
-  </p>
+{:else if applications.length === 0}
+  <p role="status">No submitted applications yet.</p>
 {:else}
+  <p class="summary">
+    <span role="status">Showing {visible.length} of {applications.length} applications.</span>
+    {#if view.statuses !== null || fieldFiltered}
+      <button type="button" class="secondary" onclick={clearFilters}>Clear filters</button>
+    {/if}
+  </p>
+
   <div class="table">
     <table>
       <thead>
@@ -345,21 +471,149 @@
             <input
               type="checkbox"
               aria-label="Select all shown applicants"
+              disabled={visible.length === 0}
               checked={allChecked}
               indeterminate={selectedRows.length > 0 && !allChecked}
               onchange={checkAll}
             />
           </th>
-          <th scope="col">Name</th>
-          <th scope="col">Email</th>
-          <th scope="col">Status</th>
+          <th scope="col" aria-sort={ariaSort("name")}>{@render sortButton("name", "Name")}</th>
+          <th scope="col" aria-sort={ariaSort("email")}>{@render sortButton("email", "Email")}</th>
+          <th scope="col" aria-sort={ariaSort("status")}>
+            <div class="heading">
+              {@render sortButton("status", "Status")}
+              <button
+                bind:this={statusFilter}
+                type="button"
+                class="icon"
+                class:active={view.statuses !== null}
+                popovertarget="status-menu"
+                aria-label="Filter Status"
+                title="Filter Status"
+              >
+                {@render filterIcon()}
+              </button>
+            </div>
+            <div id="status-menu" class="menu" popover="auto" ontoggle={place}>
+              <fieldset>
+                <legend>Show statuses</legend>
+                {#each statuses as option (option)}
+                  <label class="check">
+                    <input
+                      type="checkbox"
+                      checked={view.statuses?.includes(option) ?? true}
+                      onchange={() => (view.statuses = toggleValue(view.statuses, option, statuses))}
+                    />
+                    {capitalize(option)}
+                  </label>
+                {/each}
+              </fieldset>
+              <button type="button" class="secondary" disabled={view.statuses === null} onclick={() => (view.statuses = null)}>
+                Show all
+              </button>
+            </div>
+          </th>
           <th scope="col">Decision</th>
-          <th scope="col">Submitted</th>
+          <th scope="col" aria-sort={ariaSort("submitted")}>{@render sortButton("submitted", "Submitted")}</th>
+          {#each columns as question, index (question.id)}
+            {@const filter = view.filters[question.id]}
+            {@const kind = filterKind(question.type)}
+            {@const menu = `column-menu-${index}`}
+            {@const label = plainPrompt(question.label)}
+            <th scope="col" aria-sort={ariaSort(`field:${question.id}`)}>
+              <div class="heading">
+                {@render sortButton(`field:${question.id}`, label)}
+                {@render menuButton(menu, label, filter !== undefined && isFilterActive(filter))}
+              </div>
+              <div id={menu} class="menu" popover="auto" ontoggle={place}>
+                {#if kind === "choices"}
+                  <fieldset>
+                    <legend>Show answers</legend>
+                    {#each choiceValues(question) as choice (choice.value)}
+                      <label class="check">
+                        <input
+                          type="checkbox"
+                          checked={filter?.kind !== "choices" || filter.values.includes(choice.value)}
+                          onchange={() => toggleChoice(question, choice.value)}
+                        />
+                        {choice.label}
+                      </label>
+                    {/each}
+                  </fieldset>
+                {:else if kind === "range"}
+                  <fieldset>
+                    <legend>Show answers from</legend>
+                    <label>
+                      Minimum
+                      <input
+                        type="number"
+                        value={filter?.kind === "range" ? (filter.min ?? "") : ""}
+                        onchange={(event) => setBound(question.id, "min", event.currentTarget.valueAsNumber)}
+                      />
+                    </label>
+                    <label>
+                      Maximum
+                      <input
+                        type="number"
+                        value={filter?.kind === "range" ? (filter.max ?? "") : ""}
+                        onchange={(event) => setBound(question.id, "max", event.currentTarget.valueAsNumber)}
+                      />
+                    </label>
+                  </fieldset>
+                {:else}
+                  <label>
+                    Answer contains
+                    <input
+                      type="search"
+                      value={filter?.kind === "text" ? filter.query : ""}
+                      oninput={(event) => setFilter(question.id, { kind: "text", query: event.currentTarget.value })}
+                    />
+                  </label>
+                {/if}
+                <div class="actions">
+                  <button type="button" class="secondary" disabled={!filter} onclick={() => setFilter(question.id, null)}>
+                    Clear filter
+                  </button>
+                  <button type="button" class="secondary" onclick={() => toggleColumn(question)}>Remove column</button>
+                </div>
+              </div>
+            </th>
+          {/each}
+          <th scope="col" class="add">
+            <button
+              type="button"
+              class="icon"
+              popovertarget="add-column-menu"
+              aria-label="Add or remove answer columns"
+              title="Add or remove answer columns"
+            >
+              +
+            </button>
+            <div id="add-column-menu" class="menu" popover="auto" ontoggle={place}>
+              {#if questions.length === 0}
+                <p>No form questions to add.</p>
+              {:else}
+                <fieldset>
+                  <legend>Answer columns</legend>
+                  {#each questions as question (question.id)}
+                    <label class="check">
+                      <input
+                        type="checkbox"
+                        checked={view.columns.includes(question.id)}
+                        onchange={() => toggleColumn(question)}
+                      />
+                      {plainPrompt(question.label)}
+                    </label>
+                  {/each}
+                </fieldset>
+              {/if}
+            </div>
+          </th>
         </tr>
       </thead>
       <tbody>
         {#each visible as application (application.id)}
-          <tr class:checked={checked.includes(application.user_id)}>
+          <tr class:checked={checkedRows.has(application.user_id)}>
             <td class="select">
               <input
                 type="checkbox"
@@ -383,6 +637,14 @@
               {/if}
             </td>
             <td>{application.submitted_at ? formatTime(application.submitted_at) : ""}</td>
+            {#each columns as question (question.id)}
+              <td class="answer">{displayAnswer(question, application.data[question.id])}</td>
+            {/each}
+            <td></td>
+          </tr>
+        {:else}
+          <tr>
+            <td colspan={7 + columns.length}>No applications match these filters.</td>
           </tr>
         {/each}
       </tbody>
@@ -427,8 +689,8 @@
         Accepted applicants' confirmation deadlines start now.
       {/if}
     </p>
-    {#if action.kind === "release-all" && status}
-      <p>This includes applicants hidden by the status filter.</p>
+    {#if action.kind === "release-all" && targets.length > visible.filter(isPreliminary).length}
+      <p>This includes applicants hidden by the current filters.</p>
     {/if}
     {#if skipped > 0}
       <p>{applicants(skipped)} selected {skipped === 1 ? "has" : "have"} no unreleased decision and won't change.</p>
@@ -491,23 +753,6 @@
 </dialog>
 
 <style>
-  .filter {
-    display: inline-block;
-    margin: 0 0 1.5rem;
-  }
-
-  select {
-    display: block;
-    min-height: 2.75rem;
-    margin-top: 0.25rem;
-    padding: 0.5rem 0.75rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface);
-    color: var(--text);
-    font: inherit;
-  }
-
   .export {
     margin: 0 0 1.5rem;
     padding: 1rem 1.5rem;
@@ -535,6 +780,13 @@
     width: auto;
     min-height: 0;
     margin: 0;
+  }
+
+  .summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1rem;
   }
 
   .bulk {
@@ -579,6 +831,7 @@
   th {
     color: var(--text-muted);
     font-weight: 600;
+    white-space: nowrap;
   }
 
   td {
@@ -598,18 +851,23 @@
     font-weight: 600;
   }
 
-  /* The name link covers its whole row, except the email so it can be selected. */
+  /* Keep the checkbox and email above the row's link. */
   td a::after {
     content: "";
     position: absolute;
     inset: 0;
   }
 
-  /* The checkbox and email stay above the row's link so they can be used on their own. */
   .email,
   .select input {
     position: relative;
     z-index: 1;
+  }
+
+  .answer {
+    min-width: 8rem;
+    max-width: 20rem;
+    overflow-wrap: anywhere;
   }
 
   .select {
@@ -633,6 +891,122 @@
 
   .status {
     text-transform: capitalize;
+  }
+
+  .heading {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  .sort {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0;
+    border-radius: var(--radius);
+    background: none;
+    color: inherit;
+  }
+
+  .sort.sorted {
+    color: var(--accent);
+  }
+
+  .arrow {
+    visibility: hidden;
+  }
+
+  .sort:hover .arrow {
+    visibility: visible;
+    opacity: 0.4;
+  }
+
+  .sorted .arrow,
+  .sorted:hover .arrow {
+    visibility: visible;
+    opacity: 1;
+  }
+
+  .arrow.desc {
+    transform: rotate(180deg);
+  }
+
+  .icon {
+    display: inline-grid;
+    place-items: center;
+    width: 1.75rem;
+    height: 1.75rem;
+    padding: 0;
+    border-radius: var(--radius);
+    background: none;
+    color: inherit;
+  }
+
+  .icon:hover,
+  .icon.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .add {
+    width: 1%;
+  }
+
+  .add .icon {
+    font-size: 1.25rem;
+  }
+
+  .menu {
+    position: fixed;
+    inset: auto;
+    width: max-content;
+    min-width: 12rem;
+    max-width: 20rem;
+    max-height: 60vh;
+    margin: 0;
+    padding: 1rem;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 0.5rem 1.5rem rgb(0 0 0 / 0.15);
+    font-weight: 400;
+    white-space: normal;
+  }
+
+  /* The organizer layout styles fieldsets as two-column cards, which menus don't use. */
+  .menu fieldset {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0;
+    border-radius: 0;
+    background: none;
+  }
+
+  .menu legend {
+    margin-bottom: 0.25rem;
+    font-family: inherit;
+    font-size: 1rem;
+    font-weight: 600;
+  }
+
+  .menu label {
+    margin-top: 0;
+  }
+
+  .menu > button,
+  .actions {
+    margin-top: 1rem;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
   }
 
   .confirm {

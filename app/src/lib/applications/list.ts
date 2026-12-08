@@ -8,13 +8,6 @@ export function updateApplications(applications: Application[], changed: Applica
   return applications.map((application) => byId.get(application.id) ?? application);
 }
 
-/** Applications with the given status, or all of them when it is empty. */
-export function withStatus(applications: Application[], status: string) {
-  return status
-    ? applications.filter((application) => application.status === status)
-    : applications;
-}
-
 const decisions = new Set(["accepted", "waitlisted", "rejected"]);
 
 /** Whether the applicant can see the decision. */

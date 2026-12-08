@@ -106,11 +106,13 @@ The optional `status` filter narrows the list. Results are ordered by submission
 
 ## Review applications in the browser
 
-Application managers and admins open `/organizer/hackathons/<slug>/applications/`. The **Decision** column shows **Not released** for a preliminary decision the applicant can't see yet, and **Released** once they can. To act on several applicants at once, tick their rows, or the box in the header to select every row the status filter shows, then:
+The organizer applications page loads every submitted application and sorts and filters them in the browser. Clicking a column heading sorts ascending, then descending, then back to submission order. The filter button beside **Status** shows or hides each status. The **+** button adds form questions as columns, showing option labels for choice answers; each added column's filter button filters by its answers (checkboxes for choices and checkboxes, a range for numbers, and contains-text for everything else) or removes the column. The page saves the columns, filters and sort in the browser's local storage per hackathon, and drops saved columns for questions no longer on the form. The CSV export applies the status filter only when exactly one status is shown.
+
+Application managers and admins open `/organizer/hackathons/<slug>/applications/`. The **Decision** column shows **Not released** for a preliminary decision the applicant can't see yet, and **Released** once they can. To act on several applicants at once, tick their rows, or the box in the header to select every visible row, then:
 
 - **Accept**, **Waitlist** or **Reject** records a preliminary decision for the selected applicants. Withdrawn applicants and confirmed attendees are skipped. Selected applicants whose decision is already released see the change immediately, and changing a released acceptance or rejection asks for a reason.
 - **Release selected** shows the selected applicants their preliminary decisions.
-- **Release all** shows every applicant with a preliminary decision their decision, including applicants hidden by the status filter.
+- **Release all** shows every applicant with a preliminary decision their decision, including applicants hidden by the current filters.
 
 Each action first asks for confirmation and says how many applicants it affects and, for a release, which decisions they will see. If an application changed in the meantime, nothing is saved; reload the list and try again.
 
