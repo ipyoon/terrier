@@ -268,23 +268,21 @@ void test("keeps historical choices on a current question and restores their fil
     "Old travel option",
   );
   assert.equal(
-    displayAnswer(
-      travel,
-      renamed.data.travel,
-      renamed.submitted_choice_labels.travel,
-    ),
+    displayAnswer(travel, renamed.data.travel, renamed.submitted_choice_labels.travel),
     "Original yes",
   );
   assert.ok(
-    choiceValues(travel, rows).some(({ value, label }) =>
-      value === "old" && label === "Old travel option"
+    choiceValues(travel, rows).some(
+      ({ value, label }) => value === "old" && label === "Old travel option",
     ),
   );
 
-  const saved = serializeView(view({
-    columns: ["travel", "retired"],
-    filters: { travel: { kind: "choices", values: ["old"] } },
-  }));
+  const saved = serializeView(
+    view({
+      columns: ["travel", "retired"],
+      filters: { travel: { kind: "choices", values: ["old"] } },
+    }),
+  );
   const restored = restoreView(saved, [travel], rows);
   assert.deepEqual(restored.columns, ["travel"]);
   assert.deepEqual(names(applyView(rows, [travel], restored)), ["Old"]);
