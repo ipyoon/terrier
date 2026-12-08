@@ -10,8 +10,8 @@ Applicants open `/hackathons/<slug>/apply/`, for example `/hackathons/tartanhack
 - saves answers automatically shortly after each change, showing "Saving...", "All changes saved", or "Not saved" with a **Try again** button; answers stay on the page when a save fails
 - uploads a file as soon as it is chosen, after checking it against the question's accepted types and size, and shows the attached file's name as a download link
 - ends with a review step that lists every section with an **Edit** button, and submits from there with **Submit application**, or **Submit changes** once submitted. If some answers need attention, the page opens the first section with a problem, marks each such section in the list, and shows each problem beside its question until that answer changes
-- shows the status: not started, draft, submitted, accepted (with the attendance confirmation deadline), waitlisted or not accepted
-- becomes read-only once the application is decided or the deadline passes, showing every section with the submitted answers that reviewers see
+- shows the status: not started, draft, under review, accepted (with the attendance confirmation deadline), waitlisted or not accepted. A decision appears only after organizers [release it](#release-decisions); until then the application stays under review
+- becomes read-only once a decision is released or the deadline passes, showing every section with the submitted answers that reviewers see
 
 When the page reloads saved answers, it also reloads the form and deadline, so questions or deadlines that organizers changed meanwhile appear without losing typed answers.
 
@@ -40,14 +40,14 @@ Answers are checked against the hackathon's [application form](hackathon-setup.m
 
 Organizers can edit the form after people start applying. Keep answers to removed questions unchanged in `data`; they are saved and submitted with the rest, but a new or changed answer to a question that is not on the form is rejected. A draft may also keep an unchanged answer that no longer fits an edited question, such as a removed option, but submitting requires a valid answer.
 
-The first save also adds you to the hackathon as a hacker. Saves are accepted until the application deadline while `status` is `null` (draft) or `pending`.
+The first save also adds you to the hackathon as a hacker. Saves are accepted until the application deadline while `status` is `null` (draft) or `pending`. Submitting changes after organizers recorded a preliminary decision returns the application to review.
 
 | Status / code | Caller action |
 | -- | -- |
 | 400 / `bad_request` | Send a JSON body with only `data`, `submit` and `version`. |
 | 403 / `forbidden` | Use your own user ID and include the CSRF token. Your role in this hackathon may be deactivated. |
 | 404 / `not_found` | The hackathon does not exist or is inactive. |
-| 409 / `conflict` | Show `message`: the deadline passed, or the application was decided or deactivated. These take priority over answer errors. |
+| 409 / `conflict` | Show `message`: the deadline passed, or the application's decision was released or it was deactivated. These take priority over answer errors. |
 | 409 / `stale_revision` | The application changed since the `version` you sent, for example in another tab. Read it again, reapply your changes, and save with the new version. Nothing is saved. |
 | 422 / `validation_failed` | Show each message beside its question. Keys are `data.<field id>`, such as `data.school`; `fields.data` means the answers were not an object. A file answer must be an ID returned by an upload to that field. Nothing is saved. |
 | 500 / `internal_error` | The hackathon's stored form is invalid. Contact the organizers. |
@@ -73,7 +73,7 @@ The server checks the file's contents, not its name, against the accepted types,
 | Status / code | Caller action |
 | -- | -- |
 | 400 / `bad_request` | Send `field` in the query and the file as `multipart/form-data`, or retry an upload that took over 20 seconds with a smaller file or faster connection. |
-| 409 / `conflict` | Save the application first, or show `message`: the deadline passed, the application was decided or deactivated, or it already has 10 files not used by a submission. |
+| 409 / `conflict` | Save the application first, or show `message`: the deadline passed, the application's decision was released or it was deactivated, or it already has 10 files not used by a submission. |
 | 422 / `validation_failed` | `fields.field`: the hackathon has no such file field. `fields.file`: the file is missing, empty, too large, not an accepted type, unreadable, or a PDF with scripts, forms or password protection. |
 
 ## Download files
@@ -90,7 +90,7 @@ The server checks the file's contents, not its name, against the accepted types,
 | Application manager or admin | Submitted applications; never drafts |
 | Other organizers | Accepted applications with confirmed attendance only |
 
-An application outside your view returns 404. `status` is `null` for a draft. `applicant` holds the applicant's account `email`, `display_name`, `given_name` and `family_name`, kept in sync with their sign-in. `files` lists uploads you may download, with `submitted` set once a submitted revision uses the file. Timestamps are RFC 3339 strings.
+An application outside your view returns 404. `status` is `null` for a draft. The applicant sees `pending` until their decision is released; managers see the recorded decision. `decision_released_at` is when the decision was shown to the applicant, or `null` while it is preliminary. `applicant` holds the applicant's account `email`, `display_name`, `given_name` and `family_name`, kept in sync with their sign-in. `files` lists uploads you may download, with `submitted` set once a submitted revision uses the file. Timestamps are RFC 3339 strings.
 
 ## List applications
 
@@ -104,6 +104,16 @@ const { data } = await api.GET("/api/hackathons/{slug}/applications", {
 
 The optional `status` filter narrows the list. Results are ordered by submission time. Users without organizer access in that hackathon get 403.
 
+## Review applications in the browser
+
+Application managers and admins open `/organizer/hackathons/<slug>/applications/`. The **Decision** column shows **Not released** for a preliminary decision the applicant can't see yet, and **Released** once they can. To act on several applicants at once, tick their rows, or the box in the header to select every row the status filter shows, then:
+
+- **Accept**, **Waitlist** or **Reject** records a preliminary decision for the selected applicants. Withdrawn applicants and confirmed attendees are skipped. Selected applicants whose decision is already released see the change immediately, and changing a released acceptance or rejection asks for a reason.
+- **Release selected** shows the selected applicants their preliminary decisions.
+- **Release all** shows every applicant with a preliminary decision their decision, including applicants hidden by the status filter.
+
+Each action first asks for confirmation and says how many applicants it affects and, for a release, which decisions they will see. If an application changed in the meantime, nothing is saved; reload the list and try again.
+
 ## Decide an application
 
 Application managers and admins accept, waitlist or reject a submitted application with `PATCH /api/hackathons/{slug}/applications/{user_id}/status`:
@@ -116,9 +126,9 @@ const { data, error, response } = await api.PATCH("/api/hackathons/{slug}/applic
 ```
 
 - `status` is `accepted`, `waitlisted` or `rejected`. Applications can't be returned to `pending`.
+- A new decision is preliminary: the applicant keeps seeing `pending` until you [release it](#release-decisions), and `attendance_status` and `confirmation_deadline` stay `null`. You can change a preliminary decision freely.
+- Changing a released decision shows the change to the applicant immediately. `reason` is required to change a released acceptance or rejection, and is stored with the decision and in the audit log. Accepting this way starts the confirmation deadline, and waitlisting or rejecting clears it.
 - `version` is the application version you decided from. If the application changed since, the request fails with 409 `stale_revision`; reload it and decide again.
-- `reason` is required to change an accepted or rejected application, and is stored with the decision and in the audit log.
-- Accepting sets `attendance_status` to `pending` and `confirmation_deadline` from the hackathon's [confirmation deadline setting](hackathon-setup.md#confirmation-deadline). Waitlisting or rejecting clears both.
 - An applicant who confirmed attendance can't have their decision changed (409).
 - A withdrawn application can't be decided (409).
 - Sending the current status again returns the application unchanged.
@@ -131,6 +141,30 @@ const { data, error, response } = await api.PATCH("/api/hackathons/{slug}/applic
 | 409 `stale_revision` | Reload and decide again |
 | 409 `conflict` | Show `message`: the application was withdrawn, attendance is confirmed, or the fixed confirmation deadline has passed |
 | 422 | `fields.status` or `fields.reason` explains what to fix |
+
+To give several applicants the same decision, send `POST /api/hackathons/{slug}/applications/decisions`:
+
+```json
+{"status": "waitlisted", "applications": [{"user_id": "...", "version": 3}], "reason": null}
+```
+
+Each application follows the rules above, and `reason` applies to all of them. The response lists the decided applications. If any one can't be decided, nothing changes and a 409 `message` starts with that applicant's name. Listing an applicant twice, or none, returns 422.
+
+## Release decisions
+
+Releasing shows applicants their preliminary decisions. Accepted applicants get `attendance_status` `pending` and a `confirmation_deadline` from the hackathon's [confirmation deadline setting](hackathon-setup.md#confirmation-deadline), counted from the release when it is a number of days. Each release is recorded in the audit log.
+
+- `POST /api/hackathons/{slug}/applications/release` with `{"user_ids": ["..."]}` releases those applicants. Each must have a decision; applicants whose decision is already released are left as they are.
+- `POST /api/hackathons/{slug}/applications/release-all` releases every preliminary decision in the hackathon.
+
+Both return the applications they released, in `applications`.
+
+| Response | Meaning |
+| -- | -- |
+| 200 | The released applications; empty when there was nothing to release |
+| 403 | You aren't an application manager or admin here |
+| 409 `conflict` | A selected applicant has no decision, or the fixed confirmation deadline has passed and an acceptance would be released. Nothing is released. |
+| 422 | `fields.user_ids`: list each applicant once, and at least one |
 
 ## Export applications
 

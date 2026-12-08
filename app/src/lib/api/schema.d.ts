@@ -116,6 +116,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/hackathons/{slug}/applications/decisions": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Records the same decision for several applications at once, as the single decision endpoint does. Nothing changes if any application can't be decided. */
+    post: operations["decide_applications"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/hackathons/{slug}/applications/export": {
     parameters: {
       query?: never;
@@ -126,6 +143,40 @@ export interface paths {
     get?: never;
     put?: never;
     post: operations["export_applications"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/hackathons/{slug}/applications/release": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Shows the selected applicants their preliminary decisions and starts the confirmation deadline for acceptances. Returns the applications released by this request. */
+    post: operations["release_decisions"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/hackathons/{slug}/applications/release-all": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** @description Shows every applicant with a preliminary decision their decision and starts the confirmation deadline for acceptances. Returns the applications released by this request. */
+    post: operations["release_all_decisions"];
     delete?: never;
     options?: never;
     head?: never;
@@ -195,6 +246,7 @@ export interface paths {
     delete?: never;
     options?: never;
     head?: never;
+    /** @description Records a preliminary decision, which the applicant sees once it is released. A change to a released decision is shown to the applicant immediately. */
     patch: operations["decide_application"];
     trace?: never;
   };
@@ -348,6 +400,8 @@ export interface components {
       data: {
         [key: string]: components["schemas"]["Answer"];
       };
+      /** @description When the decision was shown to the applicant; `null` while it is preliminary. */
+      decision_released_at?: string | null;
       /** @description The applicant's saved working copy. Returned only to the applicant. */
       draft_data?: {
         [key: string]: components["schemas"]["Answer"];
@@ -355,7 +409,10 @@ export interface components {
       /** @description Uploaded files. Application managers see only files used by a submitted revision. */
       files: components["schemas"]["FileInfo"][];
       id: string;
-      /** @description `pending`, `accepted`, `rejected`, `waitlisted` or `withdrawn`; `null` while still a draft. */
+      /**
+       * @description `pending`, `accepted`, `rejected`, `waitlisted` or `withdrawn`; `null` while still a draft.
+       *     Applicants see `pending` until their decision is released.
+       */
       status?: string | null;
       submitted_at?: string | null;
       user_id: string;
@@ -375,6 +432,14 @@ export interface components {
       csrf_token?: string | null;
       user?: components["schemas"]["Profile"] | null;
     };
+    /** @description The same decision for several submitted applications. */
+    BulkDecision: {
+      applications: components["schemas"]["DecisionTarget"][];
+      /** @description Why the decisions changed. Required to change a released acceptance or rejection. */
+      reason?: string | null;
+      /** @description `accepted`, `rejected` or `waitlisted`. */
+      status: string;
+    };
     CreateHackathon: {
       settings: components["schemas"]["Settings"];
       slug: string;
@@ -385,10 +450,20 @@ export interface components {
     };
     /** @description An application manager's decision on a submitted application. */
     Decision: {
-      /** @description Why the decision changed. Required to change an accepted or rejected application. */
+      /** @description Why the decision changed. Required to change a released acceptance or rejection. */
       reason?: string | null;
       /** @description `accepted`, `rejected` or `waitlisted`. */
       status: string;
+      /**
+       * Format: int32
+       * @description The application `version` this decision is based on.
+       */
+      version: number;
+    };
+    /** @description One application in a bulk decision. */
+    DecisionTarget: {
+      /** @description Applicant's Terrier user UUID. */
+      user_id: string;
       /**
        * Format: int32
        * @description The application `version` this decision is based on.
@@ -531,6 +606,11 @@ export interface components {
       id: string;
       /** @description University sign-in value that locks linked form questions */
       school?: string | null;
+    };
+    /** @description Applicants whose decisions should be released. */
+    ReleaseDecisions: {
+      /** @description Applicants' Terrier user UUIDs. Each must have a decision; released ones are left as they are. */
+      user_ids: string[];
     };
     /** @description An applicant's draft save or submission. */
     SaveApplication: {
@@ -1024,6 +1104,88 @@ export interface operations {
       };
     };
   };
+  decide_applications: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Hackathon slug */
+        slug: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["BulkDecision"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ApplicationList"];
+        };
+      };
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
   export_applications: {
     parameters: {
       query?: never;
@@ -1082,6 +1244,158 @@ export interface operations {
         };
       };
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  release_decisions: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Hackathon slug */
+        slug: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ReleaseDecisions"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ApplicationList"];
+        };
+      };
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  release_all_decisions: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Hackathon slug */
+        slug: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ApplicationList"];
+        };
+      };
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      409: {
         headers: {
           [name: string]: unknown;
         };

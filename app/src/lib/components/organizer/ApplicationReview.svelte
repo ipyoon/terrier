@@ -81,8 +81,10 @@
   let reason = $state("");
   let reasonError = $state<string | null>(null);
 
-  // A changed accept or reject needs a reason; the first decision doesn't.
-  const reversing = $derived(application?.status === "accepted" || application?.status === "rejected");
+  // Changing a released accept or reject needs a reason; preliminary decisions don't.
+  const reversing = $derived(
+    application?.decision_released_at != null && (application.status === "accepted" || application.status === "rejected"),
+  );
   const locked = $derived(application?.attendance_status === "confirmed");
   const acceptClosed = $derived(
     confirmationDeadline != null && new Date(confirmationDeadline).getTime() <= Date.now(),
@@ -129,7 +131,7 @@
         application = updated;
         notify?.(updated);
         reason = "";
-        showToast(done, "success");
+        showToast(data.decision_released_at != null ? done : `${done} Release it from the list to notify the applicant.`, "success");
       } else if (response.status === 422) {
         reasonError = error?.fields?.reason ?? error?.fields?.status ?? "Check the decision and try again.";
       } else if (response.status === 409 && error?.code === "stale_revision") {
@@ -175,6 +177,13 @@
       <dt>Submitted</dt>
       <dd>{formatTime(application.submitted_at)}</dd>
     {/if}
+    {#if application.decision_released_at}
+      <dt>Released</dt>
+      <dd>{formatTime(application.decision_released_at)}</dd>
+    {:else if application.status === "accepted" || application.status === "waitlisted" || application.status === "rejected"}
+      <dt>Released</dt>
+      <dd>Not yet. The applicant still sees "Under review".</dd>
+    {/if}
     {#if application.confirmation_deadline}
       <dt>Confirm by</dt>
       <dd>{formatTime(application.confirmation_deadline)}</dd>
@@ -188,6 +197,9 @@
     {:else if application.status === "withdrawn"}
       <p role="status">This applicant withdrew their application, so it can't be decided.</p>
     {:else}
+      {#if application.decision_released_at}
+        <p class="hint">This decision is released, so the applicant sees a change right away.</p>
+      {/if}
       {#if reversing}
         <label for="reason">Reason for changing the decision</label>
         <textarea id="reason" bind:value={reason} maxlength="1000"></textarea>

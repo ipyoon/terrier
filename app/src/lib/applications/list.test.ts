@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { updateApplication, withStatus } from "./list.ts";
+import {
+  decidable,
+  describeStatuses,
+  isPreliminary,
+  needsReason,
+  updateApplications,
+  withStatus,
+} from "./list.ts";
 
-const application = (id: string, status: string) => ({
+const application = (id: string, status: string, released = false) => ({
   id,
   status,
   user_id: `user-${id}`,
@@ -10,6 +17,7 @@ const application = (id: string, status: string) => ({
   data: {},
   files: [],
   version: 1,
+  decision_released_at: released ? "2026-12-08T00:00:00Z" : null,
 });
 const ids = (applications: { id: string }[]) => applications.map(({ id }) => id);
 
@@ -19,23 +27,65 @@ const listed = [
   application("c", "pending"),
 ];
 
-void test("updates an application in place when unfiltered", () => {
-  const updated = withStatus(updateApplication(listed, application("b", "accepted")), "");
+void test("updates applications in place when unfiltered", () => {
+  const updated = withStatus(
+    updateApplications(listed, [application("b", "accepted"), application("c", "rejected")]),
+    "",
+  );
 
   assert.deepEqual(ids(updated), ["a", "b", "c"]);
   assert.equal(updated[1].status, "accepted");
+  assert.equal(updated[2].status, "rejected");
   assert.equal(listed[1].status, "pending");
 });
 
 void test("hides an application that leaves the filter and restores its position when it returns", () => {
   const accepted = listed.map(({ id }) => application(id, "accepted"));
-  const rejected = updateApplication(accepted, application("b", "rejected"));
+  const rejected = updateApplications(accepted, [application("b", "rejected")]);
   assert.deepEqual(ids(withStatus(rejected, "accepted")), ["a", "c"]);
 
-  const restored = updateApplication(rejected, application("b", "accepted"));
+  const restored = updateApplications(rejected, [application("b", "accepted")]);
   assert.deepEqual(ids(withStatus(restored, "accepted")), ["a", "b", "c"]);
 });
 
 void test("ignores an application that isn't listed", () => {
-  assert.deepEqual(updateApplication(listed, application("d", "accepted")), listed);
+  assert.deepEqual(updateApplications(listed, [application("d", "accepted")]), listed);
+});
+
+void test("only unreleased decisions are preliminary", () => {
+  assert.equal(isPreliminary(application("a", "accepted")), true);
+  assert.equal(isPreliminary(application("a", "waitlisted")), true);
+  assert.equal(isPreliminary(application("a", "accepted", true)), false);
+  assert.equal(isPreliminary(application("a", "pending")), false);
+  assert.equal(isPreliminary(application("a", "withdrawn")), false);
+});
+
+void test("skips withdrawn applications and confirmed attendees", () => {
+  const confirmed = { ...application("c", "accepted", true), attendance_status: "confirmed" };
+
+  assert.deepEqual(
+    ids(decidable([application("a", "pending"), application("b", "withdrawn"), confirmed])),
+    ["a"],
+  );
+});
+
+void test("asks for a reason only to change a released acceptance or rejection", () => {
+  assert.equal(needsReason([application("a", "accepted")], "rejected"), false);
+  assert.equal(needsReason([application("a", "waitlisted", true)], "accepted"), false);
+  assert.equal(needsReason([application("a", "accepted", true)], "accepted"), false);
+  assert.equal(
+    needsReason([application("a", "pending"), application("b", "rejected", true)], "accepted"),
+    true,
+  );
+});
+
+void test("summarizes statuses", () => {
+  assert.equal(
+    describeStatuses([
+      application("a", "accepted"),
+      application("b", "rejected"),
+      application("c", "accepted"),
+    ]),
+    "2 accepted, 1 rejected",
+  );
 });

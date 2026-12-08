@@ -3,7 +3,15 @@
   import { page } from "$app/state";
   import { api } from "$lib/api/client";
   import type { components } from "$lib/api/schema";
-  import { updateApplication, withStatus } from "$lib/applications/list";
+  import {
+    decidable,
+    describeStatuses,
+    isPreliminary,
+    isReleased,
+    needsReason,
+    updateApplications,
+    withStatus,
+  } from "$lib/applications/list";
   import ApplicationReview from "$lib/components/organizer/ApplicationReview.svelte";
 
   type Application = components["schemas"]["Application"];
@@ -19,19 +27,20 @@
   const visible = $derived(applications && withStatus(applications, status));
 
   const messages: Record<number, string> = {
-    400: "That status filter isn't valid.",
     401: "Sign in to view applications.",
     403: "You don't have access to this hackathon's applications.",
     404: "This hackathon doesn't exist or is no longer active.",
   };
 
-  async function load(slug: string, status: string) {
+  // Every application is loaded so that "Release all" can count those hidden by the filter.
+  async function load(slug: string) {
     applications = null;
     failure = null;
+    checked = [];
 
     try {
       const { data, response } = await api.GET("/api/hackathons/{slug}/applications", {
-        params: { path: { slug }, query: status ? { status } : {} },
+        params: { path: { slug } },
       });
 
       if (data) applications = data.applications;
@@ -42,11 +51,12 @@
   }
 
   $effect(() => {
-    void load(slug, status);
+    void load(slug);
   });
 
   function filter(event: Event) {
     const value = (event.currentTarget as HTMLSelectElement).value;
+    checked = [];
     const url = new URL(page.url);
     if (value) url.searchParams.set("status", value);
     else url.searchParams.delete("status");
@@ -142,6 +152,120 @@
     }
   }
 
+  // User IDs of the rows checked for a bulk action.
+  let checked = $state<string[]>([]);
+  const selectedRows = $derived(visible?.filter((application) => checked.includes(application.user_id)) ?? []);
+  const allChecked = $derived(selectedRows.length > 0 && selectedRows.length === visible?.length);
+  const unreleased = $derived(applications?.filter(isPreliminary) ?? []);
+  const acceptClosed = $derived(
+    confirmationDeadline != null && new Date(confirmationDeadline).getTime() <= Date.now(),
+  );
+
+  function checkAll(event: Event) {
+    const on = (event.currentTarget as HTMLInputElement).checked;
+    checked = on ? (visible ?? []).map((application) => application.user_id) : [];
+  }
+
+  const decisions = [
+    { status: "accepted", label: "Accept" },
+    { status: "waitlisted", label: "Waitlist" },
+    { status: "rejected", label: "Reject" },
+  ];
+
+  type BulkAction = { kind: "decide"; status: string } | { kind: "release" } | { kind: "release-all" };
+
+  let bulkDialog: HTMLDialogElement | undefined = $state();
+  let action = $state<BulkAction | null>(null);
+  let bulkReason = $state("");
+  let bulkError = $state<{ text: string; stale: boolean } | null>(null);
+  let working = $state(false);
+  let notice = $state<string | null>(null);
+
+  const targets = $derived.by(() => {
+    if (action?.kind === "decide") return decidable(selectedRows);
+    if (action?.kind === "release") return selectedRows.filter(isPreliminary);
+    return unreleased;
+  });
+  const skipped = $derived(action?.kind === "release-all" ? 0 : selectedRows.length - targets.length);
+  const reasonNeeded = $derived(action?.kind === "decide" && needsReason(targets, action.status));
+  const alreadyReleased = $derived(
+    action?.kind === "decide" ? targets.filter(isReleased).length : 0,
+  );
+
+  const applicants = (count: number) => (count === 1 ? "1 applicant" : `${count} applicants`);
+
+  function startBulk(next: BulkAction) {
+    action = next;
+    bulkReason = "";
+    bulkError = null;
+    notice = null;
+    bulkDialog?.showModal();
+  }
+
+  function closeBulk() {
+    if (!working) bulkDialog?.close();
+  }
+
+  async function confirmBulk() {
+    if (!action || !applications) return;
+
+    if (reasonNeeded && !bulkReason.trim()) {
+      bulkError = { text: "Give a reason for changing released decisions.", stale: false };
+
+      return;
+    }
+
+    const current = action;
+    const count = targets.length;
+    const path = { path: { slug } };
+    working = true;
+    bulkError = null;
+
+    try {
+      const { data, error, response } =
+        current.kind === "decide"
+          ? await api.POST("/api/hackathons/{slug}/applications/decisions", {
+              params: path,
+              body: {
+                status: current.status,
+                applications: targets.map(({ user_id, version }) => ({ user_id, version })),
+                reason: bulkReason.trim() || null,
+              },
+            })
+          : current.kind === "release"
+            ? await api.POST("/api/hackathons/{slug}/applications/release", {
+                params: path,
+                body: { user_ids: targets.map((application) => application.user_id) },
+              })
+            : await api.POST("/api/hackathons/{slug}/applications/release-all", { params: path });
+
+      if (data) {
+        applications = updateApplications(applications ?? [], data.applications);
+        notice =
+          current.kind === "decide"
+            ? `Marked ${applicants(count)} as ${current.status}.`
+            : `Released decisions to ${applicants(data.applications.length)}.`;
+        bulkDialog?.close();
+      } else if (response.status === 403) {
+        bulkError = { text: "Only application managers and admins can decide applications.", stale: false };
+      } else {
+        bulkError = {
+          text: error?.fields?.reason ?? error?.message ?? "Couldn't save the change. Try again.",
+          stale: response.status === 409,
+        };
+      }
+    } catch {
+      bulkError = { text: "Couldn't reach the server. Check your connection and try again.", stale: false };
+    } finally {
+      working = false;
+    }
+  }
+
+  function reloadAfterConflict() {
+    bulkDialog?.close();
+    void load(slug);
+  }
+
   const formatTime = (iso: string) =>
     new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 </script>
@@ -173,6 +297,37 @@
   </button>
 </details>
 
+{#if notice}<p role="status" class="notice">{notice}</p>{/if}
+
+{#if applications}
+  <div class="bulk" role="group" aria-label="Bulk actions">
+    <span>{selectedRows.length} selected</span>
+    {#each decisions as decision (decision.status)}
+      <button
+        type="button"
+        class="secondary"
+        disabled={decidable(selectedRows).length === 0 || (decision.status === "accepted" && acceptClosed)}
+        title={decision.status === "accepted" && acceptClosed
+          ? "The confirmation deadline in Settings has passed."
+          : undefined}
+        onclick={() => startBulk({ kind: "decide", status: decision.status })}
+      >
+        {decision.label}
+      </button>
+    {/each}
+    <button
+      type="button"
+      disabled={!selectedRows.some(isPreliminary)}
+      onclick={() => startBulk({ kind: "release" })}
+    >
+      Release selected
+    </button>
+    <button type="button" disabled={unreleased.length === 0} onclick={() => startBulk({ kind: "release-all" })}>
+      Release all ({unreleased.length})
+    </button>
+  </div>
+{/if}
+
 {#if failure}
   <p role="alert">{failure}</p>
 {:else if visible === null}
@@ -186,15 +341,33 @@
     <table>
       <thead>
         <tr>
+          <th scope="col" class="select">
+            <input
+              type="checkbox"
+              aria-label="Select all shown applicants"
+              checked={allChecked}
+              indeterminate={selectedRows.length > 0 && !allChecked}
+              onchange={checkAll}
+            />
+          </th>
           <th scope="col">Name</th>
           <th scope="col">Email</th>
           <th scope="col">Status</th>
+          <th scope="col">Decision</th>
           <th scope="col">Submitted</th>
         </tr>
       </thead>
       <tbody>
         {#each visible as application (application.id)}
-          <tr>
+          <tr class:checked={checked.includes(application.user_id)}>
+            <td class="select">
+              <input
+                type="checkbox"
+                aria-label="Select {application.applicant.display_name}"
+                value={application.user_id}
+                bind:group={checked}
+              />
+            </td>
             <td>
               <a href="{application.user_id}/" onclick={(event) => openReview(event, application.user_id)}>
                 {application.applicant.display_name}
@@ -202,6 +375,13 @@
             </td>
             <td><span class="email">{application.applicant.email}</span></td>
             <td class="status">{application.status}</td>
+            <td>
+              {#if isPreliminary(application)}
+                <span class="preliminary">Not released</span>
+              {:else if application.decision_released_at}
+                Released
+              {/if}
+            </td>
             <td>{application.submitted_at ? formatTime(application.submitted_at) : ""}</td>
           </tr>
         {/each}
@@ -209,6 +389,68 @@
     </table>
   </div>
 {/if}
+
+<dialog
+  bind:this={bulkDialog}
+  class="confirm"
+  aria-labelledby="bulk-title"
+  oncancel={(event) => {
+    if (working) event.preventDefault();
+  }}
+>
+  {#if action?.kind === "decide"}
+    <h2 id="bulk-title">Mark {applicants(targets.length)} as {action.status}?</h2>
+    <p>
+      This is a preliminary decision. Applicants keep seeing "Under review" until you release it, and accepted
+      applicants' confirmation deadlines start then.
+    </p>
+    {#if alreadyReleased > 0}
+      <p>
+        {applicants(alreadyReleased)} already {alreadyReleased === 1 ? "has" : "have"} a released decision and will
+        see this change right away.
+      </p>
+    {/if}
+    {#if skipped > 0}
+      <p>{applicants(skipped)} withdrew or confirmed attendance and will be skipped.</p>
+    {/if}
+    {#if reasonNeeded}
+      <label for="bulk-reason">Reason for changing released decisions</label>
+      <textarea id="bulk-reason" bind:value={bulkReason} maxlength="1000"></textarea>
+    {/if}
+  {:else if action}
+    <h2 id="bulk-title">Release decisions to {applicants(targets.length)}?</h2>
+    <p>
+      {targets.length === 1 ? "This applicant" : "These applicants"} will see their decisions now: {describeStatuses(
+        targets,
+      )}.
+      {#if targets.some((application) => application.status === "accepted")}
+        Accepted applicants' confirmation deadlines start now.
+      {/if}
+    </p>
+    {#if action.kind === "release-all" && status}
+      <p>This includes applicants hidden by the status filter.</p>
+    {/if}
+    {#if skipped > 0}
+      <p>{applicants(skipped)} selected {skipped === 1 ? "has" : "have"} no unreleased decision and won't change.</p>
+    {/if}
+  {/if}
+  {#if bulkError}<p role="alert">{bulkError.text}</p>{/if}
+  <div class="buttons">
+    {#if bulkError?.stale}
+      <button type="button" class="secondary" onclick={reloadAfterConflict}>Reload applications</button>
+    {/if}
+    <button type="button" class="secondary" disabled={working} onclick={closeBulk}>Cancel</button>
+    <button type="button" disabled={working || targets.length === 0} onclick={confirmBulk}>
+      {#if working}
+        Saving...
+      {:else if action?.kind === "decide"}
+        Mark as {action.status}
+      {:else}
+        Release {targets.length === 1 ? "decision" : "decisions"}
+      {/if}
+    </button>
+  </div>
+</dialog>
 
 <!-- Only a click that starts on the backdrop closes the dialog, so selecting text past its edge doesn't. -->
 <dialog
@@ -240,7 +482,7 @@
           {confirmationDeadline}
           bind:deciding
           onchange={(changed) => {
-            if (applications) applications = updateApplication(applications, changed);
+            if (applications) applications = updateApplications(applications, [changed]);
           }}
         />
       {/key}
@@ -295,6 +537,23 @@
     margin: 0;
   }
 
+  .bulk {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0 0 1rem;
+  }
+
+  .bulk span {
+    margin-right: 0.5rem;
+    color: var(--text-muted);
+  }
+
+  .notice {
+    margin: 0 0 1rem;
+  }
+
   .table {
     overflow-x: auto;
     border-radius: var(--radius-lg);
@@ -346,13 +605,64 @@
     inset: 0;
   }
 
-  .email {
+  /* The checkbox and email stay above the row's link so they can be used on their own. */
+  .email,
+  .select input {
     position: relative;
     z-index: 1;
   }
 
+  .select {
+    width: 1px;
+  }
+
+  .select input {
+    width: auto;
+    min-height: 0;
+    margin: 0;
+  }
+
+  tbody tr.checked {
+    background: var(--border);
+  }
+
+  .preliminary {
+    color: var(--text-muted);
+    font-style: italic;
+  }
+
   .status {
     text-transform: capitalize;
+  }
+
+  .confirm {
+    box-sizing: border-box;
+    width: min(32rem, calc(100vw - 2rem));
+    padding: 1.5rem;
+    border: none;
+    border-radius: var(--radius-lg);
+    background: var(--bg);
+    color: var(--text);
+  }
+
+  .confirm::backdrop {
+    background: var(--backdrop);
+  }
+
+  .confirm h2 {
+    margin-top: 0;
+  }
+
+  .confirm textarea {
+    width: 100%;
+  }
+
+  .buttons {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-top: 1rem;
   }
 
   /* The panel scrolls and fills the dialog, so clicks on the dialog itself are on the backdrop. */
