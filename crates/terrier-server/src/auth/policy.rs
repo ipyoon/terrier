@@ -225,6 +225,37 @@ impl Policy<AppState> for DecideApplication {
     }
 }
 
+pub struct Manager {
+    pub hackathon_id: Uuid,
+    pub manager_id: Uuid,
+}
+
+/// Application managers and hackathon admins may decide and release applications in bulk.
+pub struct ManageApplications;
+
+impl Policy<AppState> for ManageApplications {
+    type Output = Manager;
+    type Error = ApiError;
+
+    async fn check(parts: &mut Parts, state: &AppState) -> Result<Self::Output, Self::Error> {
+        let user = CurrentUser::from_request_parts(parts, state).await?;
+        let Path(slug) = Path::<String>::from_request_parts(parts, state)
+            .await
+            .map_err(|_error| ApiError::BadRequest("Invalid hackathon.".into()))?;
+        let hackathon = active_hackathon(&state.db, &slug).await?;
+        let manager_id = user.user().id;
+        if organizer_access(&state.db, manager_id, hackathon.id).await?
+            != Some(ApplicationAccess::Manager)
+        {
+            return Err(ApiError::Forbidden);
+        }
+        Ok(Manager {
+            hackathon_id: hackathon.id,
+            manager_id,
+        })
+    }
+}
+
 /// Application managers and hackathon admins may export the hackathon's submitted applications.
 pub struct ExportApplications;
 

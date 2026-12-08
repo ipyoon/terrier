@@ -26,6 +26,7 @@ pub struct Model {
     pub decision_reason: Option<String>,
     pub attendance_status: Option<AttendanceStatus>,
     pub confirmation_deadline: Option<DateTimeWithTimeZone>,
+    pub decision_released_at: Option<DateTimeWithTimeZone>,
     pub is_active: bool,
     pub version: i32,
     #[sea_orm(column_type = "JsonBinary")]

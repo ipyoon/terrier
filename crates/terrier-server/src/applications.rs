@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::Context;
 
@@ -11,9 +11,9 @@ use axum::{
     routing::{get, patch, post},
 };
 use sea_orm::{
-    ActiveEnum, ActiveModelTrait, ColumnTrait, DatabaseTransaction, DbBackend, EntityTrait,
-    FromQueryResult, JoinType, QueryFilter, QueryOrder, QuerySelect, RelationTrait, Select,
-    SelectTwo, Set, Statement, TryInsertResult, entity::prelude::DateTimeWithTimeZone,
+    ActiveEnum, ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend,
+    EntityTrait, FromQueryResult, JoinType, QueryFilter, QueryOrder, QuerySelect, RelationTrait,
+    Select, SelectTwo, Set, Statement, TryInsertResult, entity::prelude::DateTimeWithTimeZone,
     sea_query::Expr,
 };
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,7 @@ use crate::{
         current_user::CurrentUser,
         policy::{
             Applicant, ApplicationAccess, Auth, DecideApplication, Decider, ListApplications,
-            OwnApplication, ReadApplication,
+            ManageApplications, OwnApplication, ReadApplication,
         },
     },
     entities::{
@@ -51,13 +51,28 @@ use crate::{
     read_application,
     save_application,
     withdraw_application,
-    decide_application
+    decide_application,
+    decide_applications,
+    release_decisions,
+    release_all_decisions
 ))]
 pub struct ApplicationsApiDoc;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/hackathons/{slug}/applications", get(list_applications))
+        .route(
+            "/hackathons/{slug}/applications/decisions",
+            post(decide_applications),
+        )
+        .route(
+            "/hackathons/{slug}/applications/release",
+            post(release_decisions),
+        )
+        .route(
+            "/hackathons/{slug}/applications/release-all",
+            post(release_all_decisions),
+        )
         .route(
             "/hackathons/{slug}/applications/{user_id}",
             get(read_application).put(save_application),
@@ -78,6 +93,7 @@ struct Application {
     user_id: String,
     applicant: ApplicantIdentity,
     /// `pending`, `accepted`, `rejected`, `waitlisted` or `withdrawn`; `null` while still a draft.
+    /// Applicants see `pending` until their decision is released.
     status: Option<String>,
     /// The latest submitted revision, keyed by question `id`. Empty until the first submission.
     #[schema(value_type = BTreeMap<String, Answer>)]
@@ -92,6 +108,8 @@ struct Application {
     /// `pending`, `confirmed`, `declined`, `expired` or `revoked`; `null` until accepted.
     attendance_status: Option<String>,
     confirmation_deadline: Option<String>,
+    /// When the decision was shown to the applicant; `null` while it is preliminary.
+    decision_released_at: Option<String>,
     /// Uploaded files. Application managers see only files used by a submitted revision.
     files: Vec<FileInfo>,
 }
@@ -122,17 +140,23 @@ impl Application {
         applicant: &user::Model,
         access: ApplicationAccess,
     ) -> Result<Self, ApiError> {
+        let status = if access == ApplicationAccess::Owner && appears_pending(&model) {
+            Some(db_enum::ApplicationStatus::Pending)
+        } else {
+            model.status.clone()
+        };
         Ok(Self {
             files: visible_files(&model, access)?,
             id: model.id.to_string(),
             user_id: model.user_id.to_string(),
             applicant: applicant.into(),
-            status: model.status.map(|status| status.to_value()),
+            status: status.map(|status| status.to_value()),
             data: model.data,
             draft_data: (access == ApplicationAccess::Owner).then_some(model.draft_data),
             submitted_at: model.submitted_at.map(|at| at.to_rfc3339()),
             attendance_status: model.attendance_status.map(|status| status.to_value()),
             confirmation_deadline: model.confirmation_deadline.map(|at| at.to_rfc3339()),
+            decision_released_at: model.decision_released_at.map(|at| at.to_rfc3339()),
             version: model.version,
         })
     }
@@ -225,14 +249,28 @@ async fn list_applications(
         .order_by_asc(application::Column::Id)
         .all(&state.db)
         .await?;
+    Ok(Json(list_views(&state.db, applications, access).await?))
+}
 
-    let applicants: HashMap<Uuid, user::Model> = user::Entity::find()
-        .filter(user::Column::Id.is_in(applications.iter().map(|model| model.user_id)))
-        .all(&state.db)
+async fn applicants(
+    db: &impl ConnectionTrait,
+    user_ids: impl IntoIterator<Item = Uuid>,
+) -> Result<HashMap<Uuid, user::Model>, ApiError> {
+    Ok(user::Entity::find()
+        .filter(user::Column::Id.is_in(user_ids))
+        .all(db)
         .await?
         .into_iter()
         .map(|user| (user.id, user))
-        .collect();
+        .collect())
+}
+
+async fn list_views(
+    db: &impl ConnectionTrait,
+    applications: Vec<application::Model>,
+    access: ApplicationAccess,
+) -> Result<ApplicationList, ApiError> {
+    let applicants = applicants(db, applications.iter().map(|model| model.user_id)).await?;
     let applications = applications
         .into_iter()
         .map(|model| {
@@ -242,7 +280,7 @@ async fn list_applications(
             Application::view(model, applicant, access)
         })
         .collect::<Result<_, _>>()?;
-    Ok(Json(ApplicationList { applications }))
+    Ok(ApplicationList { applications })
 }
 
 fn missing_applicant(user_id: Uuid) -> ApiError {
@@ -395,7 +433,7 @@ async fn withdraw_application(
         if current.version != input.version {
             return Err(ApiError::Conflict(STALE.into()));
         }
-        if current.status != Some(db_enum::ApplicationStatus::Pending) {
+        if !appears_pending(&current) {
             return Err(ApiError::Conflict(
                 "Only applications under review can be withdrawn.".into(),
             ));
@@ -555,17 +593,32 @@ async fn write_application(
     Ok(change.update(db).await?)
 }
 
-/// Rejects changes to deactivated or decided applications.
+fn is_decision(status: &db_enum::ApplicationStatus) -> bool {
+    matches!(
+        status,
+        db_enum::ApplicationStatus::Accepted
+            | db_enum::ApplicationStatus::Rejected
+            | db_enum::ApplicationStatus::Waitlisted
+    )
+}
+
+/// Whether the applicant sees a submitted application as under review, including while its decision is preliminary.
+fn appears_pending(current: &application::Model) -> bool {
+    match &current.status {
+        Some(db_enum::ApplicationStatus::Pending) => true,
+        Some(status) => is_decision(status) && current.decision_released_at.is_none(),
+        None => false,
+    }
+}
+
+/// Rejects changes to deactivated applications and to applications with a released decision.
 pub(crate) fn ensure_editable(current: &application::Model) -> Result<(), ApiError> {
     if !current.is_active {
         return Err(ApiError::Conflict(
             "This application was deactivated. Contact the organizers.".into(),
         ));
     }
-    if !matches!(
-        current.status,
-        None | Some(db_enum::ApplicationStatus::Pending)
-    ) {
+    if current.status.is_some() && !appears_pending(current) {
         return Err(ApiError::Conflict(
             "This application can no longer be edited.".into(),
         ));
@@ -636,14 +689,46 @@ struct Decision {
     status: String,
     /// The application `version` this decision is based on.
     version: i32,
-    /// Why the decision changed. Required to change an accepted or rejected application.
+    /// Why the decision changed. Required to change a released acceptance or rejection.
     #[serde(default)]
     reason: Option<String>,
 }
 
 const MAX_REASON_CHARS: usize = 1000;
 
+/// Validates a requested decision and its optional reason.
+fn parse_decision(
+    status: &str,
+    reason: Option<&str>,
+) -> Result<(db_enum::ApplicationStatus, Option<String>), ApiError> {
+    let status = db_enum::ApplicationStatus::try_from_value(&status.to_owned())
+        .ok()
+        .filter(is_decision)
+        .ok_or_else(|| {
+            ApiError::Validation(BTreeMap::from([(
+                "status".into(),
+                "Choose accepted, rejected or waitlisted.".into(),
+            )]))
+        })?;
+    let reason = reason
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(str::to_owned);
+    if reason
+        .as_ref()
+        .is_some_and(|reason| reason.chars().count() > MAX_REASON_CHARS)
+    {
+        return Err(ApiError::Validation(BTreeMap::from([(
+            "reason".into(),
+            format!("Use at most {MAX_REASON_CHARS} characters."),
+        )])));
+    }
+    Ok((status, reason))
+}
+
 #[utoipa::path(patch, path = "/api/hackathons/{slug}/applications/{user_id}/status", tag = "applications",
+    description = "Records a preliminary decision, which the applicant sees once it is released. \
+        A change to a released decision is shown to the applicant immediately.",
     params(("slug" = String, Path, description = "Hackathon slug"),
         ("user_id" = String, Path, description = "Applicant's Terrier user UUID")),
     request_body = Decision,
@@ -662,37 +747,7 @@ async fn decide_application(
 ) -> Result<Json<Application>, ApiError> {
     let Json(input) =
         input.map_err(|_error| ApiError::BadRequest("Invalid JSON request.".into()))?;
-    let status = db_enum::ApplicationStatus::try_from_value(&input.status)
-        .ok()
-        .filter(|status| {
-            matches!(
-                status,
-                db_enum::ApplicationStatus::Accepted
-                    | db_enum::ApplicationStatus::Rejected
-                    | db_enum::ApplicationStatus::Waitlisted
-            )
-        })
-        .ok_or_else(|| {
-            ApiError::Validation(BTreeMap::from([(
-                "status".into(),
-                "Choose accepted, rejected or waitlisted.".into(),
-            )]))
-        })?;
-    let reason = input
-        .reason
-        .as_deref()
-        .map(str::trim)
-        .filter(|reason| !reason.is_empty())
-        .map(str::to_owned);
-    if reason
-        .as_ref()
-        .is_some_and(|reason| reason.chars().count() > MAX_REASON_CHARS)
-    {
-        return Err(ApiError::Validation(BTreeMap::from([(
-            "reason".into(),
-            format!("Use at most {MAX_REASON_CHARS} characters."),
-        )])));
-    }
+    let (status, reason) = parse_decision(&input.status, input.reason.as_deref())?;
     let decider = auth.data;
     let scope = Scope::Hackathon(decider.hackathon_id);
     let recorded = reason.clone();
@@ -715,12 +770,240 @@ async fn decide_application(
     )?))
 }
 
+/// One application in a bulk decision.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct DecisionTarget {
+    /// Applicant's Terrier user UUID.
+    user_id: String,
+    /// The application `version` this decision is based on.
+    version: i32,
+}
+
+/// The same decision for several submitted applications.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct BulkDecision {
+    /// `accepted`, `rejected` or `waitlisted`.
+    status: String,
+    applications: Vec<DecisionTarget>,
+    /// Why the decisions changed. Required to change a released acceptance or rejection.
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[utoipa::path(post, path = "/api/hackathons/{slug}/applications/decisions", tag = "applications",
+    description = "Records the same decision for several applications at once, as the single \
+        decision endpoint does. Nothing changes if any application can't be decided.",
+    params(("slug" = String, Path, description = "Hackathon slug")),
+    request_body = BulkDecision,
+    responses((status = 200, body = ApplicationList),
+        (status = 400, body = crate::error::ErrorResponse),
+        (status = 401, body = crate::error::ErrorResponse),
+        (status = 403, body = crate::error::ErrorResponse),
+        (status = 404, body = crate::error::ErrorResponse),
+        (status = 409, body = crate::error::ErrorResponse),
+        (status = 422, body = crate::error::ErrorResponse),
+        (status = 500, body = crate::error::ErrorResponse)))]
+async fn decide_applications(
+    auth: Auth<ManageApplications>,
+    audit: Audit,
+    input: Result<Json<BulkDecision>, JsonRejection>,
+) -> Result<Json<ApplicationList>, ApiError> {
+    let Json(input) =
+        input.map_err(|_error| ApiError::BadRequest("Invalid JSON request.".into()))?;
+    let (status, reason) = parse_decision(&input.status, input.reason.as_deref())?;
+    let targets = input
+        .applications
+        .iter()
+        .map(|target| Ok((parse_user_id(&target.user_id)?, target.version)))
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    let user_ids: Vec<Uuid> = targets.iter().map(|(user_id, _)| *user_id).collect();
+    ensure_distinct(&user_ids, "applications")?;
+    let manager = auth.data;
+    if user_ids.contains(&manager.manager_id) {
+        return Err(ApiError::Forbidden);
+    }
+    let recorded = reason.clone();
+    let list = audit
+        .write(
+            Scope::Hackathon(manager.hackathon_id),
+            reason.as_deref(),
+            |db| {
+                Box::pin(async move {
+                    let applicants = applicants(db, user_ids).await?;
+                    let mut decided = Vec::with_capacity(targets.len());
+                    for (applicant_id, version) in targets {
+                        let decider = Decider {
+                            hackathon_id: manager.hackathon_id,
+                            applicant_id,
+                            decider_id: manager.manager_id,
+                        };
+                        let saved = decide(db, &decider, status.clone(), version, recorded.clone())
+                            .await
+                            .map_err(|error| {
+                                naming_applicant(error, applicants.get(&applicant_id))
+                            })?;
+                        decided.push(saved);
+                    }
+                    list_views(db, decided, ApplicationAccess::Manager).await
+                })
+            },
+        )
+        .await?;
+    Ok(Json(list))
+}
+
+/// Applicants whose decisions should be released.
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct ReleaseDecisions {
+    /// Applicants' Terrier user UUIDs. Each must have a decision; released ones are left as they are.
+    user_ids: Vec<String>,
+}
+
+#[utoipa::path(post, path = "/api/hackathons/{slug}/applications/release", tag = "applications",
+    description = "Shows the selected applicants their preliminary decisions and starts the \
+        confirmation deadline for acceptances. Returns the applications released by this request.",
+    params(("slug" = String, Path, description = "Hackathon slug")),
+    request_body = ReleaseDecisions,
+    responses((status = 200, body = ApplicationList),
+        (status = 400, body = crate::error::ErrorResponse),
+        (status = 401, body = crate::error::ErrorResponse),
+        (status = 403, body = crate::error::ErrorResponse),
+        (status = 404, body = crate::error::ErrorResponse),
+        (status = 409, body = crate::error::ErrorResponse),
+        (status = 422, body = crate::error::ErrorResponse),
+        (status = 500, body = crate::error::ErrorResponse)))]
+async fn release_decisions(
+    auth: Auth<ManageApplications>,
+    audit: Audit,
+    input: Result<Json<ReleaseDecisions>, JsonRejection>,
+) -> Result<Json<ApplicationList>, ApiError> {
+    let Json(input) =
+        input.map_err(|_error| ApiError::BadRequest("Invalid JSON request.".into()))?;
+    let user_ids = input
+        .user_ids
+        .iter()
+        .map(|id| parse_user_id(id))
+        .collect::<Result<Vec<_>, _>>()?;
+    ensure_distinct(&user_ids, "user_ids")?;
+    let hackathon_id = auth.data.hackathon_id;
+    let list = audited!(audit, Scope::Hackathon(hackathon_id), |db| {
+        let released = release(db, hackathon_id, Some(&user_ids)).await?;
+        list_views(db, released, ApplicationAccess::Manager).await
+    })
+    .await?;
+    Ok(Json(list))
+}
+
+#[utoipa::path(post, path = "/api/hackathons/{slug}/applications/release-all", tag = "applications",
+    description = "Shows every applicant with a preliminary decision their decision and starts the \
+        confirmation deadline for acceptances. Returns the applications released by this request.",
+    params(("slug" = String, Path, description = "Hackathon slug")),
+    responses((status = 200, body = ApplicationList),
+        (status = 400, body = crate::error::ErrorResponse),
+        (status = 401, body = crate::error::ErrorResponse),
+        (status = 403, body = crate::error::ErrorResponse),
+        (status = 404, body = crate::error::ErrorResponse),
+        (status = 409, body = crate::error::ErrorResponse),
+        (status = 500, body = crate::error::ErrorResponse)))]
+async fn release_all_decisions(
+    auth: Auth<ManageApplications>,
+    audit: Audit,
+) -> Result<Json<ApplicationList>, ApiError> {
+    let hackathon_id = auth.data.hackathon_id;
+    let list = audited!(audit, Scope::Hackathon(hackathon_id), |db| {
+        let released = release(db, hackathon_id, None).await?;
+        list_views(db, released, ApplicationAccess::Manager).await
+    })
+    .await?;
+    Ok(Json(list))
+}
+
+fn parse_user_id(id: &str) -> Result<Uuid, ApiError> {
+    Uuid::parse_str(id).map_err(|_error| ApiError::BadRequest("Invalid user ID.".into()))
+}
+
+fn ensure_distinct(user_ids: &[Uuid], field: &str) -> Result<(), ApiError> {
+    if user_ids.is_empty() {
+        return Err(ApiError::Validation(BTreeMap::from([(
+            field.into(),
+            "Choose at least one applicant.".into(),
+        )])));
+    }
+    if user_ids.iter().collect::<HashSet<_>>().len() != user_ids.len() {
+        return Err(ApiError::Validation(BTreeMap::from([(
+            field.into(),
+            "Choose each applicant once.".into(),
+        )])));
+    }
+    Ok(())
+}
+
+/// Adds the applicant's name to a conflict from a bulk change, so the manager knows which one failed.
+fn naming_applicant(error: ApiError, applicant: Option<&user::Model>) -> ApiError {
+    let Some(applicant) = applicant else {
+        return error;
+    };
+    let name = &applicant.display_name;
+    match error {
+        ApiError::Conflict(message) => ApiError::Conflict(format!("{name}: {message}")),
+        ApiError::Stale(message) => ApiError::Stale(format!("{name}: {message}")),
+        error => error,
+    }
+}
+
 #[derive(FromQueryResult)]
 struct ConfirmationRules {
     now: DateTimeWithTimeZone,
     confirmation_deadline: Option<DateTimeWithTimeZone>,
     /// The deadline for an offer made now, when the hackathon gives a number of days.
     window_deadline: Option<DateTimeWithTimeZone>,
+}
+
+async fn confirmation_rules(
+    db: &DatabaseTransaction,
+    hackathon_id: Uuid,
+) -> Result<ConfirmationRules, ApiError> {
+    hackathon::Entity::find_by_id(hackathon_id)
+        .select_only()
+        .column(hackathon::Column::ConfirmationDeadline)
+        .expr_as(Expr::cust("clock_timestamp()"), "now")
+        .expr_as(
+            Expr::cust("clock_timestamp() + make_interval(days => confirmation_window_days)"),
+            "window_deadline",
+        )
+        .into_model::<ConfirmationRules>()
+        .one(db)
+        .await?
+        .ok_or(ApiError::NotFound)
+}
+
+/// Shows `status` to the applicant now, giving an acceptance its confirmation deadline.
+fn show_decision(
+    change: &mut application::ActiveModel,
+    status: &db_enum::ApplicationStatus,
+    rules: &ConfirmationRules,
+) -> Result<(), ApiError> {
+    if *status == db_enum::ApplicationStatus::Accepted {
+        if rules
+            .confirmation_deadline
+            .is_some_and(|deadline| deadline <= rules.now)
+        {
+            return Err(ApiError::Conflict(
+                "The confirmation deadline in settings has passed. Change it before releasing acceptances."
+                    .into(),
+            ));
+        }
+        change.attendance_status = Set(Some(db_enum::AttendanceStatus::Pending));
+        change.confirmation_deadline = Set(rules.confirmation_deadline.or(rules.window_deadline));
+    } else {
+        change.attendance_status = Set(None);
+        change.confirmation_deadline = Set(None);
+    }
+    change.decision_released_at = Set(Some(rules.now));
+    Ok(())
 }
 
 const DECISION_STALE: &str =
@@ -752,10 +1035,13 @@ async fn decide(
     if current.status.as_ref() == Some(&status) {
         return Ok(current);
     }
-    if matches!(
-        current.status,
-        Some(ApplicationStatus::Accepted | ApplicationStatus::Rejected)
-    ) && reason.is_none()
+    let released = current.decision_released_at.is_some();
+    if released
+        && matches!(
+            current.status,
+            Some(ApplicationStatus::Accepted | ApplicationStatus::Rejected)
+        )
+        && reason.is_none()
     {
         return Err(ApiError::Validation(BTreeMap::from([(
             "reason".into(),
@@ -768,34 +1054,11 @@ async fn decide(
         ));
     }
 
-    let rules = hackathon::Entity::find_by_id(decider.hackathon_id)
-        .select_only()
-        .column(hackathon::Column::ConfirmationDeadline)
-        .expr_as(Expr::cust("clock_timestamp()"), "now")
-        .expr_as(
-            Expr::cust("clock_timestamp() + make_interval(days => confirmation_window_days)"),
-            "window_deadline",
-        )
-        .into_model::<ConfirmationRules>()
-        .one(db)
-        .await?
-        .ok_or(ApiError::NotFound)?;
+    let rules = confirmation_rules(db, decider.hackathon_id).await?;
     let mut change = application::ActiveModel::from(current.clone());
-    if status == ApplicationStatus::Accepted {
-        if rules
-            .confirmation_deadline
-            .is_some_and(|deadline| deadline <= rules.now)
-        {
-            return Err(ApiError::Conflict(
-                "The confirmation deadline in settings has passed. Change it before accepting applicants."
-                    .into(),
-            ));
-        }
-        change.attendance_status = Set(Some(AttendanceStatus::Pending));
-        change.confirmation_deadline = Set(rules.confirmation_deadline.or(rules.window_deadline));
-    } else {
-        change.attendance_status = Set(None);
-        change.confirmation_deadline = Set(None);
+    // Correcting a released decision must not leave the applicant with an outdated one.
+    if released {
+        show_decision(&mut change, &status, &rules)?;
     }
     change.status = Set(Some(status));
     change.decided_by = Set(Some(decider.decider_id));
@@ -803,4 +1066,115 @@ async fn decide(
     change.decision_reason = Set(reason);
     change.reviewed_audit_id = Set(current.submitted_audit_id);
     Ok(change.update(db).await?)
+}
+
+/// Releases the preliminary decisions of `user_ids`, or of every applicant when it is `None`.
+async fn release(
+    db: &DatabaseTransaction,
+    hackathon_id: Uuid,
+    user_ids: Option<&[Uuid]>,
+) -> Result<Vec<application::Model>, ApiError> {
+    let decided = applications_in(hackathon_id, ApplicationAccess::Manager).filter(
+        application::Column::Status.is_in([
+            db_enum::ApplicationStatus::Accepted,
+            db_enum::ApplicationStatus::Rejected,
+            db_enum::ApplicationStatus::Waitlisted,
+        ]),
+    );
+    let current = match user_ids {
+        Some(user_ids) => {
+            decided.filter(application::Column::UserId.is_in(user_ids.iter().copied()))
+        }
+        None => decided.filter(application::Column::DecisionReleasedAt.is_null()),
+    }
+    .order_by_asc(application::Column::Id)
+    .lock_exclusive()
+    .all(db)
+    .await?;
+    if user_ids.is_some_and(|user_ids| user_ids.len() != current.len()) {
+        return Err(ApiError::Conflict(
+            "Some selected applicants have no decision to release. Reload the list and record their decisions first."
+                .into(),
+        ));
+    }
+
+    let rules = confirmation_rules(db, hackathon_id).await?;
+    let mut released = Vec::new();
+    for model in current {
+        let Some(status) = model
+            .status
+            .clone()
+            .filter(|_| model.decision_released_at.is_none())
+        else {
+            continue;
+        };
+        let mut change = application::ActiveModel::from(model);
+        show_decision(&mut change, &status, &rules)?;
+        released.push(change.update(db).await?);
+    }
+    Ok(released)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn submitted(
+        status: db_enum::ApplicationStatus,
+        released: bool,
+    ) -> anyhow::Result<application::Model> {
+        let at = DateTimeWithTimeZone::parse_from_rfc3339("2026-12-01T00:00:00Z")?;
+        Ok(application::Model {
+            id: Uuid::new_v4(),
+            user_id: Uuid::new_v4(),
+            hackathon_id: Uuid::new_v4(),
+            status: Some(status),
+            data: Value::Object(Map::new()),
+            draft_data: Value::Object(Map::new()),
+            submitted_audit_id: None,
+            reviewed_audit_id: None,
+            decided_by: None,
+            submitted_at: Some(at),
+            decided_at: None,
+            decision_reason: None,
+            attendance_status: None,
+            confirmation_deadline: None,
+            decision_released_at: released.then_some(at),
+            is_active: true,
+            version: 1,
+            attachments: Value::Array(Vec::new()),
+        })
+    }
+
+    #[test]
+    fn only_released_decisions_are_visible_to_applicants() -> anyhow::Result<()> {
+        use db_enum::ApplicationStatus::{Accepted, Pending, Rejected, Waitlisted, Withdrawn};
+        for (status, released, pending) in [
+            (Pending, false, true),
+            (Accepted, false, true),
+            (Rejected, false, true),
+            (Waitlisted, false, true),
+            (Accepted, true, false),
+            (Rejected, true, false),
+            (Waitlisted, true, false),
+            (Withdrawn, false, false),
+        ] {
+            let model = submitted(status.clone(), released)?;
+            assert_eq!(appears_pending(&model), pending, "{status:?} {released}");
+            assert_eq!(
+                ensure_editable(&model).is_ok(),
+                pending,
+                "{status:?} {released}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bulk_targets_are_distinct_and_nonempty() {
+        let id = Uuid::new_v4();
+        assert!(ensure_distinct(&[], "user_ids").is_err());
+        assert!(ensure_distinct(&[id, id], "user_ids").is_err());
+        assert!(ensure_distinct(&[id, Uuid::new_v4()], "user_ids").is_ok());
+    }
 }

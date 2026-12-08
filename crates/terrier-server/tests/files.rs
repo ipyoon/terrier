@@ -612,7 +612,7 @@ async fn decided_or_deactivated_applications_reject_uploads() -> anyhow::Result<
     }
     for sql in [
         format!(
-            "UPDATE application SET status='accepted' WHERE user_id='{}'",
+            "UPDATE application SET status='accepted', decision_released_at=clock_timestamp() WHERE user_id='{}'",
             accepted.user_id
         ),
         format!(

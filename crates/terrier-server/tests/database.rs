@@ -636,3 +636,51 @@ async fn failed_audit_insert_rolls_back_the_domain_change() -> anyhow::Result<()
     ensure!(scalar(db, "SELECT count(*) AS value FROM audit_event").await? == count);
     database.close().await
 }
+
+#[tokio::test]
+async fn decision_release_migration_marks_existing_decisions_released() -> anyhow::Result<()> {
+    use terrier_server::audit::Scope;
+    let database = TestDatabase::new().await?;
+    let db = &database.state.db;
+    Migrator::up(db, Some(u32::try_from(Migrator::migrations().len() - 1)?)).await?;
+    let f = DomainFixture::new(db).await?;
+    mutate(db, Scope::Hackathon(f.hackathon), format!(
+        "INSERT INTO application(id,user_id,hackathon_id,status,data,submitted_at,decided_at,attendance_status)
+            VALUES(gen_random_uuid(),'{0}','{2}','accepted','{{}}',now(),'2026-11-01T00:00:00Z','pending'),
+                (gen_random_uuid(),'{1}','{2}','pending','{{}}',now(),NULL,NULL)",
+        f.users[0], f.users[1], f.hackathon
+    ))
+    .await
+    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    Migrator::up(db, None).await?;
+
+    let released = scalar(db, &format!(
+        "SELECT count(*) AS value FROM application WHERE user_id='{}' AND decision_released_at='2026-11-01T00:00:00Z'",
+        f.users[0]
+    ))
+    .await?;
+    ensure!(released == 1);
+    let pending = scalar(db, &format!(
+        "SELECT count(*) AS value FROM application WHERE user_id='{}' AND decision_released_at IS NULL",
+        f.users[1]
+    ))
+    .await?;
+    ensure!(pending == 1);
+    let audited = scalar(db,
+        "SELECT count(*) AS value FROM audit_event WHERE resource_type='application' AND action='automatic'
+            AND actor_user_id IS NULL AND reason LIKE 'Decisions made before%'
+            AND after_data->>'decision_released_at' IS NOT NULL",
+    )
+    .await?;
+    ensure!(audited == 1);
+    ensure!(
+        mutate(db, Scope::Hackathon(f.hackathon), format!(
+            "UPDATE application SET status='rejected', attendance_status=NULL, decision_released_at=NULL WHERE user_id='{}'; UPDATE application SET attendance_status=NULL, status='accepted' WHERE user_id='{}'; UPDATE application SET attendance_status='pending' WHERE user_id='{}'",
+            f.users[0], f.users[1], f.users[1]
+        ))
+        .await
+        .is_err(),
+        "attendance was allowed before release"
+    );
+    database.close().await
+}

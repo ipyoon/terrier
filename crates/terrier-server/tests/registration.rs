@@ -69,8 +69,8 @@ async fn attendee(
         "INSERT INTO user_hackathon_role(user_id,hackathon_id,role,directory_opt_in,profile_data) VALUES('{user}','{hackathon}','hacker',{opt_in},'{profile}')"
     )).await?;
     fixture(app, Scope::Hackathon(hackathon), format!(
-        "INSERT INTO application(id,user_id,hackathon_id,status,data,submitted_at,attendance_status)
-            VALUES(gen_random_uuid(),'{user}','{hackathon}','accepted','{{\"school\":\"CMU\"}}',clock_timestamp(),'confirmed')"
+        "INSERT INTO application(id,user_id,hackathon_id,status,data,submitted_at,decision_released_at,attendance_status)
+            VALUES(gen_random_uuid(),'{user}','{hackathon}','accepted','{{\"school\":\"CMU\"}}',clock_timestamp(),clock_timestamp(),'confirmed')"
     )).await
 }
 
@@ -305,7 +305,7 @@ async fn decided_applications_are_read_only() -> anyhow::Result<()> {
         &app,
         Scope::Hackathon(id),
         format!(
-            "UPDATE application SET status='rejected' WHERE user_id='{}'",
+            "UPDATE application SET status='rejected', decision_released_at=clock_timestamp() WHERE user_id='{}'",
             hacker.user_id
         ),
     )
@@ -759,7 +759,7 @@ async fn read_only_applications_report_conflicts_before_answer_errors() -> anyho
         &app,
         Scope::Hackathon(id),
         format!(
-            "UPDATE application SET status='rejected' WHERE user_id='{}'",
+            "UPDATE application SET status='rejected', decision_released_at=clock_timestamp() WHERE user_id='{}'",
             hacker.user_id
         ),
     )
@@ -1098,6 +1098,36 @@ async fn decide(
     send(app, Some(session), Method::PATCH, &path, Some(body)).await
 }
 
+async fn release(
+    app: &TestApp,
+    session: &TestSession,
+    slug: &str,
+    applicants: &[Uuid],
+) -> anyhow::Result<(StatusCode, Value)> {
+    let path = format!("/api/hackathons/{slug}/applications/release");
+    let body = json!({"user_ids": applicants});
+    send(app, Some(session), Method::POST, &path, Some(body)).await
+}
+
+async fn release_all(
+    app: &TestApp,
+    session: &TestSession,
+    slug: &str,
+) -> anyhow::Result<(StatusCode, Value)> {
+    let path = format!("/api/hackathons/{slug}/applications/release-all");
+    send(app, Some(session), Method::POST, &path, None).await
+}
+
+async fn decide_all(
+    app: &TestApp,
+    session: &TestSession,
+    slug: &str,
+    body: Value,
+) -> anyhow::Result<(StatusCode, Value)> {
+    let path = format!("/api/hackathons/{slug}/applications/decisions");
+    send(app, Some(session), Method::POST, &path, Some(body)).await
+}
+
 #[tokio::test]
 async fn managers_decide_and_explain_reversals() -> anyhow::Result<()> {
     let app = TestApp::new().await?;
@@ -1156,6 +1186,7 @@ async fn managers_decide_and_explain_reversals() -> anyhow::Result<()> {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(waitlisted["status"], "waitlisted");
     assert_eq!(waitlisted["attendance_status"], Value::Null);
+    assert_eq!(waitlisted["decision_released_at"], Value::Null);
 
     let (status, accepted) = decide(
         &app,
@@ -1166,6 +1197,12 @@ async fn managers_decide_and_explain_reversals() -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(accepted["attendance_status"], Value::Null);
+    assert_eq!(accepted["decision_released_at"], Value::Null);
+
+    let (status, released) = release(&app, &manager, "decide", &[hacker.user_id]).await?;
+    assert_eq!(status, StatusCode::OK);
+    let accepted = &released["applications"][0];
     assert_eq!(accepted["attendance_status"], "pending");
     assert_eq!(accepted["confirmation_deadline"], Value::Null);
 
@@ -1183,6 +1220,7 @@ async fn managers_decide_and_explain_reversals() -> anyhow::Result<()> {
     .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(rejected["attendance_status"], Value::Null);
+    assert_ne!(rejected["decision_released_at"], Value::Null);
     let recorded = scalar(
         &app,
         &format!(
@@ -1205,6 +1243,7 @@ async fn managers_decide_and_explain_reversals() -> anyhow::Result<()> {
     .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(reaccepted["status"], "accepted");
+    assert_eq!(reaccepted["attendance_status"], "pending");
     app.close().await
 }
 
@@ -1232,12 +1271,15 @@ async fn acceptance_sets_the_configured_confirmation_deadline() -> anyhow::Resul
     let version = submitted(&app, &rolling, "confirm").await?;
     let (status, _) = decide(&app, &manager, "confirm", rolling.user_id, accept(&version)).await?;
     assert_eq!(status, StatusCode::OK);
+    let (status, _) = release(&app, &manager, "confirm", &[rolling.user_id]).await?;
+    assert_eq!(status, StatusCode::OK);
     let in_window = scalar(
         &app,
         &format!(
             "SELECT count(*) AS value FROM application WHERE user_id='{}'
-                AND confirmation_deadline BETWEEN decided_at + interval '7 days' - interval '1 minute'
-                AND decided_at + interval '7 days' + interval '1 minute'",
+                AND confirmation_deadline
+                    BETWEEN decision_released_at + interval '7 days' - interval '1 minute'
+                    AND decision_released_at + interval '7 days' + interval '1 minute'",
             rolling.user_id
         ),
     )
@@ -1248,6 +1290,8 @@ async fn acceptance_sets_the_configured_confirmation_deadline() -> anyhow::Resul
         .await?;
     let version = submitted(&app, &fixed, "confirm").await?;
     let (status, _) = decide(&app, &manager, "confirm", fixed.user_id, accept(&version)).await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = release(&app, &manager, "confirm", &[fixed.user_id]).await?;
     assert_eq!(status, StatusCode::OK);
     let matches = scalar(
         &app,
@@ -1263,7 +1307,21 @@ async fn acceptance_sets_the_configured_confirmation_deadline() -> anyhow::Resul
     let version = submitted(&app, &late, "confirm").await?;
     set("confirmation_deadline=clock_timestamp()-interval '1 hour'").await?;
     let (status, _) = decide(&app, &manager, "confirm", late.user_id, accept(&version)).await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = release(&app, &manager, "confirm", &[late.user_id]).await?;
     assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = release_all(&app, &manager, "confirm").await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let unreleased = scalar(
+        &app,
+        &format!(
+            "SELECT count(*) AS value FROM application WHERE user_id='{}'
+                AND decision_released_at IS NULL AND attendance_status IS NULL",
+            late.user_id
+        ),
+    )
+    .await?;
+    assert_eq!(unreleased, 1);
 
     let path = format!("/api/hackathons/confirm/applications/{}", confirmed.user_id);
     let (_, current) = get(&app, Some(&manager), &path).await?;
@@ -1276,6 +1334,294 @@ async fn acceptance_sets_the_configured_confirmation_deadline() -> anyhow::Resul
     )
     .await?;
     assert_eq!(status, StatusCode::CONFLICT);
+    app.close().await
+}
+
+#[tokio::test]
+async fn applicants_see_decisions_only_after_release() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let manager = app.login("manager").await?;
+    let hacker = app.login("hacker").await?;
+    let editor = app.login("editor").await?;
+    let id = hackathon(&app, "release", "1 day").await?;
+    organizer(&app, id, manager.user_id, "'application_management'").await?;
+    fixture(
+        &app,
+        Scope::HackathonExclusive(id),
+        format!("UPDATE hackathon SET confirmation_window_days=7 WHERE id='{id}'"),
+    )
+    .await?;
+    let path = format!("/api/hackathons/release/applications/{}", hacker.user_id);
+    let version = submitted(&app, &hacker, "release").await?;
+    let (status, _) = decide(
+        &app,
+        &manager,
+        "release",
+        hacker.user_id,
+        json!({"status": "accepted", "version": version}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, own) = get(&app, Some(&hacker), &path).await?;
+    assert_eq!(own["status"], "pending");
+    assert_eq!(own["attendance_status"], Value::Null);
+    assert_eq!(own["confirmation_deadline"], Value::Null);
+    assert_eq!(own["decision_released_at"], Value::Null);
+    let (_, managed) = get(&app, Some(&manager), &path).await?;
+    assert_eq!(managed["status"], "accepted");
+    assert_eq!(managed["decision_released_at"], Value::Null);
+
+    // A preliminary decision does not lock the application, since the applicant can't see it.
+    let version = submitted(&app, &editor, "release").await?;
+    let editor_path = format!("/api/hackathons/release/applications/{}", editor.user_id);
+    let (status, _) = decide(
+        &app,
+        &manager,
+        "release",
+        editor.user_id,
+        json!({"status": "rejected", "version": version}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (_, current) = get(&app, Some(&editor), &editor_path).await?;
+    let (status, edited) = put(
+        &app,
+        &editor,
+        &editor_path,
+        json!({"data": {"school": "Pitt"}, "submit": true, "version": current["version"]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(edited["status"], "pending");
+    let (_, managed) = get(&app, Some(&manager), &editor_path).await?;
+    assert_eq!(managed["status"], "pending");
+
+    let (status, released) = release_all(&app, &manager, "release").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(user_ids(&released), ids([hacker.user_id]));
+    let (_, own) = get(&app, Some(&hacker), &path).await?;
+    assert_eq!(own["status"], "accepted");
+    assert_eq!(own["attendance_status"], "pending");
+    assert_ne!(own["confirmation_deadline"], Value::Null);
+    assert_ne!(own["decision_released_at"], Value::Null);
+    let (status, _) = put(&app, &hacker, &path, json!({"data": {"school": "Pitt"}})).await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let audited = scalar(
+        &app,
+        &format!(
+            "SELECT count(*) AS value FROM audit_event WHERE resource_type='application'
+                AND actor_user_id='{}' AND hackathon_id='{id}'
+                AND before_data->>'decision_released_at' IS NULL
+                AND after_data->>'decision_released_at' IS NOT NULL
+                AND after_data->>'confirmation_deadline' IS NOT NULL",
+            manager.user_id
+        ),
+    )
+    .await?;
+    assert_eq!(audited, 1);
+    app.close().await
+}
+
+#[tokio::test]
+async fn managers_release_selected_or_all_decisions() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let manager = app.login("manager").await?;
+    let staff = app.login("staff").await?;
+    let first = app.login("first").await?;
+    let second = app.login("second").await?;
+    let third = app.login("third").await?;
+    let undecided = app.login("undecided").await?;
+    let id = hackathon(&app, "batch", "1 day").await?;
+    organizer(&app, id, manager.user_id, "'application_management'").await?;
+    organizer(&app, id, staff.user_id, "").await?;
+    let mut targets = Vec::new();
+    for hacker in [&first, &second, &third] {
+        let version = submitted(&app, hacker, "batch").await?;
+        targets.push(json!({"user_id": hacker.user_id, "version": version}));
+    }
+    submitted(&app, &undecided, "batch").await?;
+    let (status, accepted) = decide_all(
+        &app,
+        &manager,
+        "batch",
+        json!({"status": "accepted", "applications": targets[..2]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(user_ids(&accepted), ids([first.user_id, second.user_id]));
+    let (status, _) = decide_all(
+        &app,
+        &manager,
+        "batch",
+        json!({"status": "waitlisted", "applications": targets[2..]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+
+    let unreleased = || {
+        scalar(
+            &app,
+            "SELECT count(*) AS value FROM application WHERE decision_released_at IS NULL
+                AND status IN ('accepted','waitlisted')",
+        )
+    };
+    for (session, applicants, expected) in [
+        (&staff, vec![first.user_id], StatusCode::FORBIDDEN),
+        (&manager, vec![], StatusCode::UNPROCESSABLE_ENTITY),
+        (
+            &manager,
+            vec![first.user_id, first.user_id],
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            &manager,
+            vec![first.user_id, undecided.user_id],
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        let (status, _) = release(&app, session, "batch", &applicants).await?;
+        assert_eq!(status, expected, "{applicants:?}");
+    }
+    let (status, _) = release_all(&app, &staff, "batch").await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(unreleased().await?, 3);
+
+    let (status, released) = release(&app, &manager, "batch", &[first.user_id]).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(user_ids(&released), ids([first.user_id]));
+    assert_eq!(released["applications"][0]["attendance_status"], "pending");
+    assert_eq!(unreleased().await?, 2);
+    let (_, own) = get(
+        &app,
+        Some(&second),
+        &format!("/api/hackathons/batch/applications/{}", second.user_id),
+    )
+    .await?;
+    assert_eq!(own["status"], "pending");
+
+    let (status, again) = release(&app, &manager, "batch", &[first.user_id]).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(user_ids(&again), BTreeSet::new());
+
+    let (status, rest) = release_all(&app, &manager, "batch").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(user_ids(&rest), ids([second.user_id, third.user_id]));
+    assert_eq!(unreleased().await?, 0);
+    let (_, own) = get(
+        &app,
+        Some(&third),
+        &format!("/api/hackathons/batch/applications/{}", third.user_id),
+    )
+    .await?;
+    assert_eq!(own["status"], "waitlisted");
+    assert_eq!(own["attendance_status"], Value::Null);
+    let (status, none) = release_all(&app, &manager, "batch").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(user_ids(&none), BTreeSet::new());
+    app.close().await
+}
+
+#[tokio::test]
+async fn bulk_decisions_change_all_or_nothing() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let manager = app.login("manager").await?;
+    let first = app.login("first").await?;
+    let second = app.login("second").await?;
+    let id = hackathon(&app, "bulk", "1 day").await?;
+    organizer(&app, id, manager.user_id, "'application_management'").await?;
+    let first_version = submitted(&app, &first, "bulk").await?;
+    let second_version = submitted(&app, &second, "bulk").await?;
+    let both = json!([
+        {"user_id": first.user_id, "version": first_version},
+        {"user_id": second.user_id, "version": second_version},
+    ]);
+
+    for (body, expected) in [
+        (
+            json!({"status": "pending", "applications": both}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({"status": "accepted", "applications": []}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({"status": "accepted", "applications": [both[0], both[0]]}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({"status": "accepted", "applications": [
+                {"user_id": manager.user_id, "version": 1}]}),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let (status, _) = decide_all(&app, &manager, "bulk", body.clone()).await?;
+        assert_eq!(status, expected, "{body}");
+    }
+    let (status, error) = decide_all(
+        &app,
+        &manager,
+        "bulk",
+        json!({"status": "accepted", "applications": [
+            both[0], {"user_id": second.user_id, "version": 0}]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        error["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("second:")),
+        "{error}"
+    );
+    let decided = scalar(
+        &app,
+        "SELECT count(*) AS value FROM application WHERE status <> 'pending'",
+    )
+    .await?;
+    assert_eq!(decided, 0);
+
+    let (status, accepted) = decide_all(
+        &app,
+        &manager,
+        "bulk",
+        json!({"status": "accepted", "applications": both}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, released) = release_all(&app, &manager, "bulk").await?;
+    assert_eq!(status, StatusCode::OK);
+    let current: Vec<Value> = released["applications"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|application| json!({"user_id": application["user_id"], "version": application["version"]}))
+        .collect();
+    assert_eq!(current.len(), 2, "{accepted}");
+
+    let (status, error) = decide_all(
+        &app,
+        &manager,
+        "bulk",
+        json!({"status": "rejected", "applications": current}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(error["fields"].get("reason").is_some(), "{error}");
+    let (status, rejected) = decide_all(
+        &app,
+        &manager,
+        "bulk",
+        json!({"status": "rejected", "applications": current, "reason": "Capacity"}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    for application in rejected["applications"].as_array().into_iter().flatten() {
+        assert_eq!(application["status"], "rejected");
+        assert_eq!(application["attendance_status"], Value::Null);
+        assert_ne!(application["decision_released_at"], Value::Null);
+    }
     app.close().await
 }
 
