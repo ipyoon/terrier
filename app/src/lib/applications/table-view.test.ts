@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { components } from "../api/schema.d.ts";
 import {
   applyView,
+  choiceValues,
   displayAnswer,
   emptyView,
   matchesFilter,
@@ -244,4 +245,47 @@ void test("starts from the default view when nothing readable was saved", () => 
     restoreView('{"columns": "travel", "sort": {"column": "name"}}', questions),
     emptyView(),
   );
+});
+
+void test("keeps historical choices on a current question and restores their filters", () => {
+  const old = {
+    ...application("Old", "pending", "2026-01-01", {
+      travel: "old",
+      retired: "yes",
+    }),
+    submitted_choice_labels: {
+      travel: { old: "Old travel option" },
+      retired: { yes: "Yes" },
+    },
+  };
+  const renamed = {
+    ...application("Renamed", "pending", "2026-01-02", { travel: "yes" }),
+    submitted_choice_labels: { travel: { yes: "Original yes" } },
+  };
+  const rows = [old, renamed];
+  assert.equal(
+    displayAnswer(travel, old.data.travel, old.submitted_choice_labels.travel),
+    "Old travel option",
+  );
+  assert.equal(
+    displayAnswer(
+      travel,
+      renamed.data.travel,
+      renamed.submitted_choice_labels.travel,
+    ),
+    "Original yes",
+  );
+  assert.ok(
+    choiceValues(travel, rows).some(({ value, label }) =>
+      value === "old" && label === "Old travel option"
+    ),
+  );
+
+  const saved = serializeView(view({
+    columns: ["travel", "retired"],
+    filters: { travel: { kind: "choices", values: ["old"] } },
+  }));
+  const restored = restoreView(saved, [travel], rows);
+  assert.deepEqual(restored.columns, ["travel"]);
+  assert.deepEqual(names(applyView(rows, [travel], restored)), ["Old"]);
 });

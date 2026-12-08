@@ -27,6 +27,7 @@
   type Application = components["schemas"]["Application"];
 
   let applications = $state<Application[] | null>(null);
+  let canManage = $state(false);
   let failure = $state<string | null>(null);
 
   const slug = $derived(page.params.slug ?? "");
@@ -40,6 +41,7 @@
   async function load(slug: string) {
     checked = [];
     applications = null;
+    canManage = false;
     failure = null;
 
     try {
@@ -47,16 +49,17 @@
         params: { path: { slug } },
       });
 
-      if (data) applications = data.applications;
+      if (slug !== page.params.slug) return;
+      if (data) {
+        applications = data.applications;
+        canManage = data.can_manage;
+      }
       else failure = messages[response.status] ?? "Couldn't load applications. Try again.";
     } catch {
+      if (slug !== page.params.slug) return;
       failure = "Couldn't reach the server. Check your connection and try again.";
     }
   }
-
-  $effect(() => {
-    void load(slug);
-  });
 
   // Questions organizers can add as table columns or CSV answers. File questions are left out.
   let questions = $state<Question[]>([]);
@@ -69,6 +72,7 @@
 
   $effect(() => {
     const current = slug;
+    const initialLoad = load(current);
     chosen = [];
     questions = [];
     questionsError = null;
@@ -79,7 +83,8 @@
 
     void api
       .GET("/api/hackathons/{slug}", { params: { path: { slug: current } } })
-      .then(({ data }) => {
+      .then(async ({ data }) => {
+        await initialLoad;
         if (current !== slug) return;
         if (!data) {
           questionsError = "Couldn't load the form questions. Reload to add answer columns or export answers.";
@@ -92,13 +97,14 @@
           .filter((field) => field.type !== "file" && field.type !== "display_text");
 
         try {
-          view = restoreView(localStorage.getItem(viewStorageKey(current)), questions);
+          view = restoreView(localStorage.getItem(viewStorageKey(current)), questions, applications ?? []);
           viewSaving = true;
         } catch {
           viewError = "Your browser blocked saving table views, so changes last only until you leave this page.";
         }
       })
       .catch(() => {
+        if (current !== slug) return;
         questionsError = "Couldn't reach the server to load the form questions.";
       });
   });
@@ -178,7 +184,7 @@
 
   function toggleChoice(question: Question, value: string) {
     const current = view.filters[question.id];
-    const all = choiceValues(question).map((choice) => choice.value);
+    const all = choiceValues(question, applications ?? []).map((choice) => choice.value);
     const values = toggleValue(current?.kind === "choices" ? current.values : null, value, all);
     setFilter(question.id, values && { kind: "choices", values });
   }
@@ -394,33 +400,35 @@
 
 <h1>Applications</h1>
 
-<details class="export">
-  <summary>Export CSV</summary>
-  <p>
-    Includes name, email and status{exportStatus ? ` for ${exportStatus} applications` : ""}.
-    {#if !exportMatchesTable}
-      The CSV can only filter by one status, so it leaves out the table's other filters.
-    {/if}
-    Add answers:
-  </p>
-  {#each questions as question (question.id)}
-    <label class="check">
-      <input type="checkbox" value={question.id} bind:group={chosen} />
-      {question.label}
-    </label>
-  {/each}
-  {#if exportError}<p role="alert">{exportError}</p>{/if}
-  <button type="button" disabled={exporting} onclick={exportCsv}>
-    {exporting ? "Exporting..." : "Download CSV"}
-  </button>
-</details>
+{#if canManage}
+  <details class="export">
+    <summary>Export CSV</summary>
+    <p>
+      Includes name, email and status{exportStatus ? ` for ${exportStatus} applications` : ""}.
+      {#if !exportMatchesTable}
+        The CSV can only filter by one status, so it leaves out the table's other filters.
+      {/if}
+      Add answers:
+    </p>
+    {#each questions as question (question.id)}
+      <label class="check">
+        <input type="checkbox" value={question.id} bind:group={chosen} />
+        {question.label}
+      </label>
+    {/each}
+    {#if exportError}<p role="alert">{exportError}</p>{/if}
+    <button type="button" disabled={exporting} onclick={exportCsv}>
+      {exporting ? "Exporting..." : "Download CSV"}
+    </button>
+  </details>
+{/if}
 
 {#if questionsError}<p role="alert">{questionsError}</p>{/if}
 {#if viewError}<p role="alert">{viewError}</p>{/if}
 
 {#if notice}<p role="status" class="notice">{notice}</p>{/if}
 
-{#if applications}
+{#if canManage && applications}
   <div class="bulk" role="group" aria-label="Bulk actions">
     <span>{selectedRows.length} selected</span>
     {#each decisions as decision (decision.status)}
@@ -467,16 +475,18 @@
     <table>
       <thead>
         <tr>
-          <th scope="col" class="select">
-            <input
-              type="checkbox"
-              aria-label="Select all shown applicants"
-              disabled={visible.length === 0}
-              checked={allChecked}
-              indeterminate={selectedRows.length > 0 && !allChecked}
-              onchange={checkAll}
-            />
-          </th>
+          {#if canManage}
+            <th scope="col" class="select">
+              <input
+                type="checkbox"
+                aria-label="Select all shown applicants"
+                disabled={visible.length === 0}
+                checked={allChecked}
+                indeterminate={selectedRows.length > 0 && !allChecked}
+                onchange={checkAll}
+              />
+            </th>
+          {/if}
           <th scope="col" aria-sort={ariaSort("name")}>{@render sortButton("name", "Name")}</th>
           <th scope="col" aria-sort={ariaSort("email")}>{@render sortButton("email", "Email")}</th>
           <th scope="col" aria-sort={ariaSort("status")}>
@@ -529,7 +539,7 @@
                 {#if kind === "choices"}
                   <fieldset>
                     <legend>Show answers</legend>
-                    {#each choiceValues(question) as choice (choice.value)}
+                    {#each choiceValues(question, applications ?? []) as choice (choice.value)}
                       <label class="check">
                         <input
                           type="checkbox"
@@ -614,14 +624,16 @@
       <tbody>
         {#each visible as application (application.id)}
           <tr class:checked={checkedRows.has(application.user_id)}>
-            <td class="select">
-              <input
-                type="checkbox"
-                aria-label="Select {application.applicant.display_name}"
-                value={application.user_id}
-                bind:group={checked}
-              />
-            </td>
+            {#if canManage}
+              <td class="select">
+                <input
+                  type="checkbox"
+                  aria-label="Select {application.applicant.display_name}"
+                  value={application.user_id}
+                  bind:group={checked}
+                />
+              </td>
+            {/if}
             <td>
               <a href="{application.user_id}/" onclick={(event) => openReview(event, application.user_id)}>
                 {application.applicant.display_name}
@@ -638,13 +650,13 @@
             </td>
             <td>{application.submitted_at ? formatTime(application.submitted_at) : ""}</td>
             {#each columns as question (question.id)}
-              <td class="answer">{displayAnswer(question, application.data[question.id])}</td>
+              <td class="answer">{displayAnswer(question, application.data[question.id], application.submitted_choice_labels?.[question.id])}</td>
             {/each}
             <td></td>
           </tr>
         {:else}
           <tr>
-            <td colspan={7 + columns.length}>No applications match these filters.</td>
+            <td colspan={(canManage ? 7 : 6) + columns.length}>No applications match these filters.</td>
           </tr>
         {/each}
       </tbody>

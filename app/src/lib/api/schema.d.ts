@@ -415,6 +415,12 @@ export interface components {
        */
       status?: string | null;
       submitted_at?: string | null;
+      /** @description Labels for selected options from the submitted form, keyed by question and option ID. */
+      submitted_choice_labels?: {
+        [key: string]: {
+          [key: string]: string;
+        };
+      } | null;
       user_id: string;
       /**
        * Format: int32
@@ -423,10 +429,12 @@ export interface components {
       version: number;
     };
     ApplicationDetail: components["schemas"]["Application"] & {
+      can_manage: boolean;
       submitted_form_schema?: components["schemas"]["Form"] | null;
     };
     ApplicationList: {
       applications: components["schemas"]["Application"][];
+      can_manage: boolean;
     };
     AuthStatus: {
       csrf_token?: string | null;

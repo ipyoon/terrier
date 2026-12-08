@@ -5,7 +5,10 @@ type Application = components["schemas"]["Application"];
 /** Replaces the matching applications in place. Applications that aren't listed are ignored. */
 export function updateApplications(applications: Application[], changed: Application[]) {
   const byId = new Map(changed.map((application) => [application.id, application]));
-  return applications.map((application) => byId.get(application.id) ?? application);
+  return applications.map((application) => {
+    const update = byId.get(application.id);
+    return update ? { ...application, ...update } : application;
+  });
 }
 
 const decisions = new Set(["accepted", "waitlisted", "rejected"]);

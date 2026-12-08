@@ -190,44 +190,46 @@
     {/if}
   </dl>
 
-  <section class="decision">
-    <h2>Decision</h2>
-    {#if locked}
-      <p role="status">This applicant confirmed attendance, so the decision can't change.</p>
-    {:else if application.status === "withdrawn"}
-      <p role="status">This applicant withdrew their application, so it can't be decided.</p>
-    {:else}
-      {#if application.decision_released_at}
-        <p class="hint">This decision is released, so the applicant sees a change right away.</p>
+  {#if application.can_manage}
+    <section class="decision">
+      <h2>Decision</h2>
+      {#if locked}
+        <p role="status">This applicant confirmed attendance, so the decision can't change.</p>
+      {:else if application.status === "withdrawn"}
+        <p role="status">This applicant withdrew their application, so it can't be decided.</p>
+      {:else}
+        {#if application.decision_released_at}
+          <p class="hint">This decision is released, so the applicant sees a change right away.</p>
+        {/if}
+        {#if reversing}
+          <label for="reason">Reason for changing the decision</label>
+          <textarea id="reason" bind:value={reason} maxlength="1000"></textarea>
+        {/if}
+        {#if reasonError}<p role="alert">{reasonError}</p>{/if}
+        {#if acceptClosed && application.status !== "accepted"}
+          <p id="accept-closed" class="hint">
+            The confirmation deadline, {formatTime(confirmationDeadline ?? "")}, has passed, so applicants can't be accepted.
+            Change it in Settings to accept more.
+          </p>
+        {/if}
+        <div class="buttons">
+          {#each decisions as decision (decision.status)}
+            {#if decision.status !== application.status}
+              <button
+                type="button"
+                class:secondary={decision.status !== "accepted"}
+                disabled={deciding || (decision.status === "accepted" && acceptClosed)}
+                aria-describedby={decision.status === "accepted" && acceptClosed ? "accept-closed" : undefined}
+                onclick={() => decide(decision.status, decision.done)}
+              >
+                {decision.label}
+              </button>
+            {/if}
+          {/each}
+        </div>
       {/if}
-      {#if reversing}
-        <label for="reason">Reason for changing the decision</label>
-        <textarea id="reason" bind:value={reason} maxlength="1000"></textarea>
-      {/if}
-      {#if reasonError}<p role="alert">{reasonError}</p>{/if}
-      {#if acceptClosed && application.status !== "accepted"}
-        <p id="accept-closed" class="hint">
-          The confirmation deadline, {formatTime(confirmationDeadline ?? "")}, has passed, so applicants can't be accepted.
-          Change it in Settings to accept more.
-        </p>
-      {/if}
-      <div class="buttons">
-        {#each decisions as decision (decision.status)}
-          {#if decision.status !== application.status}
-            <button
-              type="button"
-              class:secondary={decision.status !== "accepted"}
-              disabled={deciding || (decision.status === "accepted" && acceptClosed)}
-              aria-describedby={decision.status === "accepted" && acceptClosed ? "accept-closed" : undefined}
-              onclick={() => decide(decision.status, decision.done)}
-            >
-              {decision.label}
-            </button>
-          {/if}
-        {/each}
-      </div>
-    {/if}
-  </section>
+    </section>
+  {/if}
 
   <section>
     <h2>Answers</h2>

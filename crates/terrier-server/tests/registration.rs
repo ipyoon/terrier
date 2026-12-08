@@ -211,6 +211,7 @@ async fn applicant_saves_a_draft_then_submits_once() -> anyhow::Result<()> {
     assert_eq!(status, StatusCode::OK);
     let mut expected = autosaved;
     expected["submitted_form_schema"] = serde_json::from_str(FORM)?;
+    expected["can_manage"] = json!(false);
     assert_eq!(read, expected);
     app.close().await
 }
@@ -349,6 +350,7 @@ async fn reviewers_see_applications_by_capability() -> anyhow::Result<()> {
     let (status, body) = get(&app, Some(&manager), list).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(user_ids(&body), ids([pending.user_id, confirmed.user_id]));
+    assert_eq!(body["can_manage"], true);
     assert!(body["applications"][0].get("draft_data").is_none());
 
     let (_, body) = get(&app, Some(&manager), &format!("{list}?status=pending")).await?;
@@ -357,6 +359,9 @@ async fn reviewers_see_applications_by_capability() -> anyhow::Result<()> {
     let (status, body) = get(&app, Some(&staff), list).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(user_ids(&body), ids([confirmed.user_id]));
+    assert_eq!(body["can_manage"], false);
+    let (_, detail) = get(&app, Some(&staff), &format!("{list}/{}", confirmed.user_id)).await?;
+    assert_eq!(detail["can_manage"], false);
 
     for (path, expected) in [
         (format!("{list}/{}", pending.user_id), StatusCode::OK),
@@ -564,6 +569,18 @@ async fn reviewer_gets_the_submitted_form_after_edits() -> anyhow::Result<()> {
     assert_eq!(status, StatusCode::OK, "{detail}");
     assert_eq!(detail["data"], answers);
     assert_eq!(detail["submitted_form_schema"], original);
+    assert_eq!(detail["can_manage"], true);
+    let (status, list) = get(
+        &app,
+        Some(&reviewer),
+        "/api/hackathons/tartanhacks/applications",
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        list["applications"][0]["submitted_choice_labels"],
+        json!({"school": {"cmu": "Carnegie Mellon University"}})
+    );
     assert!(detail.get("draft_data").is_none());
 
     app.close().await

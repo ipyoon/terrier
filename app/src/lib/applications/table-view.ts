@@ -47,7 +47,10 @@ export function filterKind(type: Question["type"]): FieldFilter["kind"] {
 }
 
 /** The values a `choices` filter offers for the question, with their labels. */
-export function choiceValues(question: Question) {
+export function choiceValues(
+  question: Question,
+  applications: Application[] = [],
+) {
   if (question.type === "checkbox") {
     return [
       { value: "true", label: "Yes" },
@@ -55,8 +58,25 @@ export function choiceValues(question: Question) {
     ];
   }
 
+  const labels = new Map(
+    (question.options ?? []).map(({ id, label }) => [id, new Set([label])]),
+  );
+  for (const application of applications) {
+    for (
+      const [id, label] of Object.entries(
+        application.submitted_choice_labels?.[question.id] ?? {},
+      )
+    ) {
+      const names = labels.get(id);
+      if (names) names.add(label);
+      else labels.set(id, new Set([label]));
+    }
+  }
   return [
-    ...(question.options ?? []).map((option) => ({ value: option.id, label: option.label })),
+    ...Array.from(
+      labels,
+      ([value, names]) => ({ value, label: [...names].join(" / ") }),
+    ),
     { value: "", label: "No answer" },
   ];
 }
@@ -70,14 +90,24 @@ function answerValues(question: Question, answer: Answer | undefined) {
 }
 
 /** The answer as shown in the table, with option labels in place of option IDs. */
-export function displayAnswer(question: Question, answer: Answer | undefined) {
+export function displayAnswer(
+  question: Question,
+  answer: Answer | undefined,
+  submittedLabels?: Record<string, string>,
+) {
   if (question.type === "checkbox") return answer === true ? "Yes" : "No";
-  if (answer === undefined || answer === null || typeof answer === "boolean") return "";
+  if (answer === undefined || answer === null || typeof answer === "boolean") {
+    return "";
+  }
 
-  if (question.options) {
-    const labels = new Map(question.options.map((option) => [option.id, option.label]));
+  if (submittedLabels || question.options) {
+    const labels = new Map(
+      (question.options ?? []).map((option) => [option.id, option.label]),
+    );
     const ids = Array.isArray(answer) ? answer : [String(answer)];
-    return ids.map((id) => labels.get(id) ?? id).join(", ");
+    return ids.map((id) => submittedLabels?.[id] ?? labels.get(id) ?? id).join(
+      ", ",
+    );
   }
 
   return Array.isArray(answer) ? answer.join(", ") : String(answer);
@@ -158,7 +188,7 @@ function sortValue(application: Application, column: SortColumn, questions: Map<
   const answer = application.data[id];
   if (question.type === "checkbox") return answer === true ? 1 : 0;
   if (filterKind(question.type) === "range") return answerNumber(answer);
-  return displayAnswer(question, answer) || null;
+  return displayAnswer(question, answer, application.submitted_choice_labels?.[id]) || null;
 }
 
 function compare(
@@ -221,7 +251,7 @@ const isSortColumn = (column: unknown, columns: string[]): column is SortColumn 
 const isNumberOrNull = (value: unknown): value is number | null =>
   value === null || (typeof value === "number" && Number.isFinite(value));
 
-function restoreFilter(question: Question, saved: unknown): FieldFilter | null {
+function restoreFilter(question: Question, saved: unknown, applications: Application[]): FieldFilter | null {
   if (!isRecord(saved) || saved.kind !== filterKind(question.type)) return null;
 
   switch (saved.kind) {
@@ -229,7 +259,7 @@ function restoreFilter(question: Question, saved: unknown): FieldFilter | null {
       const savedValues: unknown = saved.values;
       if (!Array.isArray(savedValues)) return null;
 
-      const known = choiceValues(question).map((choice) => choice.value);
+      const known = choiceValues(question, applications).map((choice) => choice.value);
       const values = known.filter((value) => savedValues.includes(value));
       return values.length === known.length ? null : { kind: "choices", values };
     }
@@ -252,7 +282,7 @@ function restoreFilter(question: Question, saved: unknown): FieldFilter | null {
  * Reads a view saved by {@link serializeView}. Columns for questions no longer on the form are
  * dropped with their filters and sort, and anything unreadable starts from the default view.
  */
-export function restoreView(saved: string | null, questions: Question[]): TableView {
+export function restoreView(saved: string | null, questions: Question[], applications: Application[] = []): TableView {
   const view = emptyView();
   if (saved === null) return view;
 
@@ -280,7 +310,7 @@ export function restoreView(saved: string | null, questions: Question[]): TableV
 
   if (isRecord(parsed.filters)) {
     for (const id of view.columns) {
-      const filter = restoreFilter(byId.get(id)!, parsed.filters[id]);
+      const filter = restoreFilter(byId.get(id)!, parsed.filters[id], applications);
       if (filter) view.filters[id] = filter;
     }
   }

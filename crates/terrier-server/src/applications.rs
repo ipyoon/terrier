@@ -112,6 +112,9 @@ struct Application {
     decision_released_at: Option<String>,
     /// Uploaded files. Application managers see only files used by a submitted revision.
     files: Vec<FileInfo>,
+    /// Labels for selected options from the submitted form, keyed by question and option ID.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    submitted_choice_labels: Option<BTreeMap<String, BTreeMap<String, String>>>,
 }
 
 /// The applicant's account, kept in sync with their sign-in
@@ -158,6 +161,7 @@ impl Application {
             confirmation_deadline: model.confirmation_deadline.map(|at| at.to_rfc3339()),
             decision_released_at: model.decision_released_at.map(|at| at.to_rfc3339()),
             version: model.version,
+            submitted_choice_labels: None,
         })
     }
 }
@@ -168,11 +172,13 @@ struct ApplicationDetail {
     application: Application,
     /// Form at the latest submission, or null while the application is a draft.
     submitted_form_schema: Option<Form>,
+    can_manage: bool,
 }
 
 #[derive(Serialize, ToSchema)]
 struct ApplicationList {
     applications: Vec<Application>,
+    can_manage: bool,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -271,16 +277,71 @@ async fn list_views(
     access: ApplicationAccess,
 ) -> Result<ApplicationList, ApiError> {
     let applicants = applicants(db, applications.iter().map(|model| model.user_id)).await?;
+    let snapshots: HashMap<_, _> = audit_event::Entity::find()
+        .filter(
+            audit_event::Column::Id.is_in(
+                applications
+                    .iter()
+                    .filter_map(|model| model.submitted_audit_id),
+            ),
+        )
+        .select_only()
+        .column(audit_event::Column::Id)
+        .column(audit_event::Column::AfterData)
+        .into_tuple::<(Uuid, Option<Value>)>()
+        .all(db)
+        .await?
+        .into_iter()
+        .collect();
+
     let applications = applications
         .into_iter()
         .map(|model| {
             let applicant = applicants
                 .get(&model.user_id)
                 .ok_or_else(|| missing_applicant(model.user_id))?;
-            Application::view(model, applicant, access)
+            let audit_id = model.submitted_audit_id;
+            let mut view = Application::view(model, applicant, access)?;
+            if let Some(audit_id) = audit_id {
+                let snapshot = snapshots.get(&audit_id).cloned().flatten();
+                let form = submitted_form(audit_id, snapshot)?;
+                let labels = submitted_choice_labels(&form, &view.data);
+                if !labels.is_empty() {
+                    view.submitted_choice_labels = Some(labels);
+                }
+            }
+            Ok::<_, ApiError>(view)
         })
         .collect::<Result<_, _>>()?;
-    Ok(ApplicationList { applications })
+    Ok(ApplicationList {
+        applications,
+        can_manage: access == ApplicationAccess::Manager,
+    })
+}
+
+fn submitted_choice_labels(
+    form: &Form,
+    data: &Value,
+) -> BTreeMap<String, BTreeMap<String, String>> {
+    form.fields()
+        .filter_map(|(_, field)| {
+            let answer = data.get(&field.id)?;
+            let labels: BTreeMap<_, _> = field
+                .options
+                .iter()
+                .filter(|option| {
+                    answer.as_str() == Some(&option.id)
+                        || answer.as_array().is_some_and(|answers| {
+                            answers
+                                .iter()
+                                .any(|answer| answer.as_str() == Some(&option.id))
+                        })
+                })
+                .map(|option| (option.id.clone(), option.label.clone()))
+                .collect();
+            (!labels.is_empty()).then(|| (field.id.clone(), labels))
+        })
+        .collect()
 }
 
 fn missing_applicant(user_id: Uuid) -> ApiError {
@@ -326,6 +387,7 @@ async fn read_application(
     Ok(Json(ApplicationDetail {
         application: Application::view(model, &applicant, target.access)?,
         submitted_form_schema,
+        can_manage: target.access == ApplicationAccess::Manager,
     }))
 }
 
