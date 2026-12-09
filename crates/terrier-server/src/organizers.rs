@@ -59,7 +59,10 @@ struct CreateOrganizer {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct UpdateOrganizer {
-    is_active: bool,
+    /// Set to false to deactivate the organizer.
+    is_active: Option<bool>,
+    /// Replace the capabilities of an active organizer. An empty list clears them.
+    capabilities: Option<Vec<OrganizerCapability>>,
 }
 
 #[derive(OpenApi)]
@@ -222,7 +225,7 @@ async fn create_organizer(
     ),
     request_body = UpdateOrganizer,
     responses(
-        (status = 204, description = "Organizer deactivated"),
+        (status = 204, description = "Organizer updated"),
         (status = 400, body = crate::error::ErrorResponse),
         (status = 401, body = crate::error::ErrorResponse),
         (status = 403, body = crate::error::ErrorResponse),
@@ -240,21 +243,27 @@ async fn update_organizer(
     let Json(input) =
         input.map_err(|_error| ApiError::BadRequest("Invalid JSON request.".into()))?;
 
-    if input.is_active {
+    if input.is_active == Some(true) {
         return Err(ApiError::BadRequest(
             "Organizer reactivation is not supported.".into(),
         ));
     }
+
+    let deactivate = input.is_active == Some(false);
+    if deactivate == input.capabilities.is_some() {
+        return Err(ApiError::BadRequest(
+            "Specify either capabilities or is_active: false.".into(),
+        ));
+    }
+    let capabilities = input
+        .capabilities
+        .map(|items| items.into_iter().map(Capability::from).collect::<Vec<_>>());
 
     let user_id = Uuid::parse_str(&user_id)
         .map_err(|_error| ApiError::BadRequest("Invalid user ID.".into()))?;
 
     let hackathon_id = auth.data.id;
     let actor_id = current_user.user().id;
-
-    if actor_id == user_id {
-        return Err(ApiError::Forbidden);
-    }
 
     audited!(audit, Scope::HackathonExclusive(hackathon_id), |db| {
         hackathon::Entity::find_by_id(hackathon_id)
@@ -299,18 +308,17 @@ async fn update_organizer(
             .map_err(|error| ApiError::Internal(error.into()))?
             .ok_or(ApiError::NotFound)?;
 
-        organizer::ActiveModel {
-            user_id: Set(user_id),
-            hackathon_id: Set(hackathon_id),
-            is_active: Set(false),
-            version: Set(target.version + 1),
-            ..Default::default()
+        let version = target.version;
+        let mut change = organizer::ActiveModel::from(target);
+        if let Some(capabilities) = capabilities {
+            change.capabilities = Set(capabilities);
+        } else {
+            change.is_active = Set(false);
         }
-        .update(db)
-        .await
-        .map_err(|error| ApiError::Internal(error.into()))?;
+        change.version = Set(version + 1);
+        change.update(db).await?;
 
-        if target_role.role == HackathonRole::Organizer {
+        if deactivate && target_role.role == HackathonRole::Organizer {
             user_hackathon_role::ActiveModel {
                 user_id: Set(user_id),
                 hackathon_id: Set(hackathon_id),

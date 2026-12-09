@@ -147,6 +147,10 @@ A form that breaks these rules is rejected with 422. Each error key points at th
 
 See [API errors](../reference/api-errors.md) and [Frontend development](frontend.md) for client integration.
 
+## Change organizer capabilities
+
+Hackathon admins can update an active organizer through `PATCH /api/hackathons/{slug}/organizers/{user_id}` with the session's `x-csrf-token`. Send `{"capabilities":["application_management"]}` to set the organizer's capabilities to application management only. Include every capability they should keep. An empty list leaves the account active as a regular organizer. Admins can update their own capabilities. Removing their own hackathon admin capability means another hackathon admin must grant it again.
+
 ## Organizer screens
 
 | Page | Purpose |

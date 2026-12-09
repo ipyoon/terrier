@@ -394,3 +394,82 @@ async fn ordinary_user_cannot_deactivate_organizer() -> anyhow::Result<()> {
 
     app.close().await
 }
+
+#[tokio::test]
+async fn only_hackathon_admins_can_edit_organizer_capabilities() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let admin = app.login("admin").await?;
+    let target = app.login("target").await?;
+    let hackathon_id = create_test_hackathon(&app).await?;
+    create_test_admin(&app, hackathon_id, admin.user_id).await?;
+    create_test_admin(&app, hackathon_id, target.user_id).await?;
+
+    let edit = |actor: &common::TestSession, id, data: serde_json::Value| {
+        actor
+            .authorize(Request::patch(format!(
+                "/api/hackathons/test-hackathon/organizers/{id}"
+            )))
+            .header("content-type", "application/json")
+            .body(Body::from(data.to_string()))
+    };
+    let grant = json!({"capabilities":["application_management"]});
+    let response = app
+        .send(edit(&admin, target.user_id, grant.clone())?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let saved = organizer::Entity::find_by_id((target.user_id, hackathon_id))
+        .one(&app.db)
+        .await?
+        .expect("Missing organizer");
+    assert!(saved.is_active);
+    assert_eq!(saved.capabilities, vec![Capability::ApplicationManagement]);
+    let role = user_hackathon_role::Entity::find_by_id((target.user_id, hackathon_id))
+        .one(&app.db)
+        .await?
+        .expect("Missing hackathon role");
+    assert!(role.is_active);
+
+    let response = app
+        .send(edit(&target, admin.user_id, grant.clone())?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    let response = app
+        .send(edit(
+            &admin,
+            admin.user_id,
+            json!({
+                "capabilities":["hackathon_admin","application_management"]
+            }),
+        )?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let saved = organizer::Entity::find_by_id((admin.user_id, hackathon_id))
+        .one(&app.db)
+        .await?
+        .expect("Missing administrator");
+    assert_eq!(
+        saved.capabilities,
+        vec![
+            Capability::HackathonAdmin,
+            Capability::ApplicationManagement
+        ]
+    );
+
+    for invalid in [json!({}), json!({"is_active":false,"capabilities":[]})] {
+        let response = app.send(edit(&admin, target.user_id, invalid)?).await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    let response = app
+        .send(edit(&admin, target.user_id, json!({"capabilities":[]}))?)
+        .await?;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let saved = organizer::Entity::find_by_id((target.user_id, hackathon_id))
+        .one(&app.db)
+        .await?
+        .expect("Missing organizer");
+    assert!(saved.is_active);
+    assert!(saved.capabilities.is_empty());
+    app.close().await
+}

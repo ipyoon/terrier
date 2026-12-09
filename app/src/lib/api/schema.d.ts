@@ -713,7 +713,10 @@ export interface components {
       version: number;
     };
     UpdateOrganizer: {
-      is_active: boolean;
+      /** @description Replace the capabilities of an active organizer. An empty list clears them. */
+      capabilities?: components["schemas"]["OrganizerCapability"][] | null;
+      /** @description Set to false to deactivate the organizer. */
+      is_active?: boolean | null;
     };
     /** @description Omitted fields are left unchanged. Email comes from the identity provider. */
     UpdateProfile: {
@@ -2126,7 +2129,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Organizer deactivated */
+      /** @description Organizer updated */
       204: {
         headers: {
           [name: string]: unknown;
