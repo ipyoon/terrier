@@ -97,3 +97,14 @@ void test("summarizes statuses", () => {
     "2 accepted, 1 rejected",
   );
 });
+
+void test("decision filters prioritize the new unpublished decision", () => {
+  const rows = [
+    application("undecided", "pending"),
+    application("released", "waitlisted", true),
+    { ...application("staged", "accepted", true), published_status: "waitlisted" },
+  ];
+  assert.deepEqual(ids(applyView(rows, [], { ...emptyView(), decisions: ["Not released"] })), [
+    "staged",
+  ]);
+});

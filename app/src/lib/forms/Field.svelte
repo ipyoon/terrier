@@ -243,7 +243,12 @@
         {#if attached}
           <p class="attachment">
             <span>Attached file</span>
-            <a href={attached.href} target="_blank" rel="noopener">{attached.filename}</a>
+            {#if attached.previewHref}
+              <a href={attached.previewHref} target="_blank" rel="noopener">{attached.filename}</a>
+              <a class="download-link" href={attached.href} download aria-label="Download {attached.filename}">Download</a>
+            {:else}
+              <a href={attached.href} target="_blank" rel="noopener">{attached.filename}</a>
+            {/if}
           </p>
         {:else if text}
           <p class="attachment">A file is attached.</p>
@@ -420,6 +425,12 @@
 
   .attachment span {
     display: block;
+  }
+
+  .download-link {
+    display: inline-block;
+    margin-inline-start: 0.75rem;
+    font-size: 0.875rem;
   }
 
   .visually-hidden {

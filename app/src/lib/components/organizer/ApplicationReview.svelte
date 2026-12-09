@@ -62,13 +62,14 @@
 
   const files = $derived(
     Object.fromEntries(
-      (application?.files ?? []).map((file) => [
-        file.id,
-        {
+      (application?.files ?? []).map((file) => {
+        const href = `/api/hackathons/${encodeURIComponent(slug)}/applications/${userId}/files/${file.id}`;
+        return [file.id, {
           filename: file.filename,
-          href: `/api/hackathons/${encodeURIComponent(slug)}/applications/${userId}/files/${file.id}`,
-        } satisfies AttachedFile,
-      ]),
+          href,
+          previewHref: file.content_type === "application/pdf" ? `${href}?preview=true` : undefined,
+        } satisfies AttachedFile];
+      }),
     ),
   );
 
@@ -159,6 +160,35 @@
     new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 </script>
 
+{#snippet decisionControls(status: string | null, placement: "top" | "bottom")}
+  {#if reversing}
+    <label for={`reason-${placement}`}>Reason for changing the decision</label>
+    <textarea id={`reason-${placement}`} bind:value={reason} maxlength="1000"></textarea>
+  {/if}
+  {#if reasonError}<p role="alert">{reasonError}</p>{/if}
+  {#if acceptClosed && status !== "accepted"}
+    <p id={`accept-closed-${placement}`} class="hint">
+      The confirmation deadline, {formatTime(confirmationDeadline ?? "")}, has passed, so applicants can't be accepted.
+      Change it in Settings to accept more.
+    </p>
+  {/if}
+  <div class="buttons">
+    {#each decisions as decision (decision.status)}
+      {#if decision.status !== status}
+        <button
+          type="button"
+          class:secondary={decision.status !== "accepted"}
+          disabled={deciding || (decision.status === "accepted" && acceptClosed)}
+          aria-describedby={decision.status === "accepted" && acceptClosed ? `accept-closed-${placement}` : undefined}
+          onclick={() => decide(decision.status, decision.done)}
+        >
+          {decision.label}
+        </button>
+      {/if}
+    {/each}
+  </div>
+{/snippet}
+
 {#if failure}
   <p role="alert">{failure}</p>
 {:else if application === null}
@@ -198,32 +228,7 @@
         <p role="status">This applicant withdrew their application, so it can't be decided.</p>
       {:else}
 
-        {#if reversing}
-          <label for="reason">Reason for changing the decision</label>
-          <textarea id="reason" bind:value={reason} maxlength="1000"></textarea>
-        {/if}
-        {#if reasonError}<p role="alert">{reasonError}</p>{/if}
-        {#if acceptClosed && application.status !== "accepted"}
-          <p id="accept-closed" class="hint">
-            The confirmation deadline, {formatTime(confirmationDeadline ?? "")}, has passed, so applicants can't be accepted.
-            Change it in Settings to accept more.
-          </p>
-        {/if}
-        <div class="buttons">
-          {#each decisions as decision (decision.status)}
-            {#if decision.status !== application.status}
-              <button
-                type="button"
-                class:secondary={decision.status !== "accepted"}
-                disabled={deciding || (decision.status === "accepted" && acceptClosed)}
-                aria-describedby={decision.status === "accepted" && acceptClosed ? "accept-closed" : undefined}
-                onclick={() => decide(decision.status, decision.done)}
-              >
-                {decision.label}
-              </button>
-            {/if}
-          {/each}
-        </div>
+        {@render decisionControls(application.status ?? null, "top")}
       {/if}
     </section>
   {/if}
@@ -241,6 +246,13 @@
       <p role="status">No submitted answers.</p>
     {/if}
   </section>
+
+  {#if application.can_manage && !locked && application.status !== "withdrawn"}
+    <section class="decision decision-footer" aria-label="Application decision">
+      <h2>Decision</h2>
+      {@render decisionControls(application.status ?? null, "bottom")}
+    </section>
+  {/if}
 {/if}
 
 {#if toast}
@@ -289,6 +301,10 @@
 
   .hint {
     color: var(--text-muted);
+  }
+
+  .decision-footer {
+    margin-top: 1.5rem;
   }
 
   .buttons {

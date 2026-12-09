@@ -193,6 +193,7 @@ void test("restores a saved view", () => {
     columns: ["travel", "age", "school"],
     sort: { column: "field:age", direction: "desc" },
     statuses: ["pending"],
+    decisions: ["Released"],
     filters: {
       travel: { kind: "choices", values: ["yes", ""] },
       age: { kind: "range", min: 18, max: null },
@@ -208,6 +209,7 @@ void test("drops saved columns, filters and sorts for questions no longer on the
     columns: ["gone", "travel", "travel"],
     sort: { column: "field:gone", direction: "asc" },
     statuses: ["pending", "unknown"],
+    decisions: null,
     filters: {
       gone: { kind: "text", query: "x" },
       travel: { kind: "choices", values: ["yes", "old"] },
@@ -218,6 +220,7 @@ void test("drops saved columns, filters and sorts for questions no longer on the
     columns: ["travel"],
     sort: null,
     statuses: ["pending"],
+    decisions: null,
     filters: { travel: { kind: "choices", values: ["yes"] } },
   });
 });
@@ -227,6 +230,7 @@ void test("drops saved filters that no longer fit the question", () => {
     columns: ["travel", "age", "school"],
     sort: null,
     statuses: ["pending", "accepted", "waitlisted", "rejected", "withdrawn"],
+    decisions: null,
     filters: {
       travel: { kind: "text", query: "yes" },
       age: { kind: "range", min: null, max: null },

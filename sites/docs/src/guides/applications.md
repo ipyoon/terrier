@@ -108,13 +108,15 @@ The optional `status` filter narrows the list. Results are ordered by submission
 
 The organizer applications page loads every submitted application and sorts and filters them in the browser. Clicking a column heading sorts ascending, then descending, then back to submission order. The filter button beside **Status** shows or hides each status. The **+** button adds current form questions as columns. Choice answers show the label from the submitted form, and the filter includes historical choices that appear in submissions; each added column's filter button filters by its answers (checkboxes for choices and checkboxes, a range for numbers, and contains-text for everything else) or removes the column. The page saves the columns, filters and sort in the browser's local storage per hackathon, and drops saved columns for questions no longer on the form. The CSV export applies the status filter only when exactly one status is shown.
 
-Organizers open `/organizer/hackathons/<slug>/applications/`. Decision and export controls are available to application managers and hackathon admins. The **Decision** column shows **Not released** for a preliminary decision the applicant can't see yet, and **Released** once they can. To act on several applicants at once, tick their rows, or the box in the header to select every visible row, then:
+Organizers open `/organizer/hackathons/<slug>/applications/`. Decision and export controls are available to application managers and hackathon admins. The **Decision** filter shows **Released**, **Not released**, and **Undecided**. A preliminary change is **Not released** and shows the earlier published decision in parentheses if there is one. To act on several applicants at once, tick their rows, or the box in the header to select every visible row, then:
 
 - **Accept**, **Waitlist** or **Reject** records a preliminary decision for the selected applicants. Withdrawn applicants and confirmed attendees are skipped. Applicants keep seeing their current status. Changing a released acceptance or rejection asks for a reason.
 - **Release selected** shows the selected applicants their preliminary decisions.
 - **Release all** shows every applicant with a preliminary decision their decision, including applicants hidden by the current filters.
 
 Each action first asks for confirmation and says how many applicants it affects and, for a release, which decisions they will see. If an application changed in the meantime, nothing is saved; reload the list and try again.
+
+In an application, open the PDF filename to preview the resume in a new tab or choose **Download** to save it. Decision controls are available above and below the answers.
 
 ## Decide an application
 
@@ -174,6 +176,8 @@ Both return the applications they released, in `applications`.
 After release, the applicant can confirm or decline from the application page. The page uses `POST /api/hackathons/{slug}/applications/{user_id}/attendance` with `{"attending": true, "version": 5}` to confirm or `false` to decline. The response includes the updated application. The server checks the stored offer deadline and rejects changes to a confirmed response.
 
 ## Export applications
+
+In **Export CSV**, use **Select all answers** to select or clear all available answer columns.
 
 `POST /api/hackathons/{slug}/applications/export` downloads submitted applications as CSV. Only application managers and admins may export, and each export is recorded in the audit log with the columns chosen.
 

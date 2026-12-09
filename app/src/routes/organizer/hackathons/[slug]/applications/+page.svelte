@@ -8,6 +8,8 @@
     applyView,
     choiceValues,
     displayAnswer,
+    decisionState,
+    decisionStates,
     emptyView,
     type FieldFilter,
     filterKind,
@@ -211,6 +213,7 @@
 
   function clearFilters() {
     view.statuses = null;
+    view.decisions = null;
     view.filters = {};
   }
 
@@ -233,7 +236,7 @@
   // The CSV can limit rows to one status but can't apply the table's other filters.
   const exportStatus = $derived(view.statuses?.length === 1 ? view.statuses[0] : null);
   const exportMatchesTable = $derived(
-    !fieldFiltered && (view.statuses === null || exportStatus !== null),
+    !fieldFiltered && view.decisions === null && (view.statuses === null || exportStatus !== null),
   );
 
   async function exportCsv() {
@@ -440,12 +443,25 @@
       {/if}
       Add answers:
     </p>
-    {#each questions as question (question.id)}
-      <label class="check">
-        <input type="checkbox" value={question.id} bind:group={chosen} />
-        {question.label}
+    {#if questions.length > 0}
+      <label class="check select-answers">
+        <input type="checkbox"
+          checked={chosen.length === questions.length}
+          indeterminate={chosen.length > 0 && chosen.length < questions.length}
+          onchange={() => (chosen = chosen.length === questions.length ? [] : questions.map(({ id }) => id))}
+        />
+        Select all answers
+        <span>({chosen.length} of {questions.length})</span>
       </label>
-    {/each}
+    {/if}
+    <div class="export-fields">
+      {#each questions as question (question.id)}
+        <label class="check">
+          <input type="checkbox" value={question.id} bind:group={chosen} />
+          {question.label}
+        </label>
+      {/each}
+    </div>
     {#if exportError}<p role="alert">{exportError}</p>{/if}
     <button type="button" disabled={exporting} onclick={exportCsv}>
       {exporting ? "Exporting..." : "Download CSV"}
@@ -496,7 +512,7 @@
 {:else}
   <p class="summary">
     <span role="status">Showing {visible.length} of {applications.length} applications.</span>
-    {#if view.statuses !== null || fieldFiltered}
+    {#if view.statuses !== null || view.decisions !== null || fieldFiltered}
       <button type="button" class="secondary" onclick={clearFilters}>Clear filters</button>
     {/if}
   </p>
@@ -553,7 +569,28 @@
               </button>
             </div>
           </th>
-          <th scope="col">Decision</th>
+          <th scope="col">
+            <div class="heading">
+              Decision
+              {@render menuButton("decision-menu", "Decision", view.decisions !== null)}
+            </div>
+            <div id="decision-menu" class="menu" popover="auto" ontoggle={place}>
+              <fieldset>
+                <legend>Filter by decision</legend>
+                {#each decisionStates as option (option)}
+                  <label class="check">
+                    <input type="checkbox"
+                      checked={view.decisions?.includes(option) ?? true}
+                      onchange={() => (view.decisions = toggleValue(view.decisions, option, decisionStates))}
+                    />
+                    {option}
+                  </label>
+                {/each}
+              </fieldset>
+              <button type="button" class="secondary" disabled={view.decisions === null}
+                onclick={() => (view.decisions = null)}>Show all</button>
+            </div>
+          </th>
           <th scope="col" aria-sort={ariaSort("submitted")}>{@render sortButton("submitted", "Submitted")}</th>
           {#each columns as question, index (question.id)}
             {@const filter = view.filters[question.id]}
@@ -673,9 +710,9 @@
             <td class="status">{application.status}</td>
             <td>
               {#if isPreliminary(application)}
-                <span class="preliminary">Not released{application.decision_released_at ? ` (was ${application.published_status})` : ""}</span>
-              {:else if application.decision_released_at}
-                Released
+                <span class="preliminary">Not released{application.decision_released_at ? ` (${application.published_status})` : ""}</span>
+              {:else}
+                {decisionState(application)}
               {/if}
             </td>
             <td>{application.submitted_at ? formatTime(application.submitted_at) : ""}</td>
@@ -788,6 +825,23 @@
 </dialog>
 
 <style>
+  .export-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+    gap: 0.25rem 1rem;
+    max-height: 14rem;
+    overflow: auto;
+  }
+
+  .select-answers {
+    font-weight: 600;
+    margin-block: 0.75rem;
+  }
+
+  .select-answers span {
+    font-weight: 400;
+  }
+
   .applications-heading {
     display: flex;
     flex-wrap: wrap;

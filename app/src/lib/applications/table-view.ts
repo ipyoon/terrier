@@ -1,10 +1,18 @@
 import { answerValues, choiceValues, displayAnswer } from "./table-answers.ts";
 export { choiceValues, displayAnswer } from "./table-answers.ts";
+import { isPreliminary } from "./list.ts";
 import type { components } from "../api/schema.d.ts";
 
 type Application = components["schemas"]["Application"];
 type Answer = components["schemas"]["Answer"];
 export type Question = components["schemas"]["Field"];
+
+export const decisionStates = ["Released", "Not released", "Undecided"];
+
+export function decisionState(application: Application) {
+  if (isPreliminary(application)) return "Not released";
+  return typeof application.decision_released_at === "string" ? "Released" : "Undecided";
+}
 
 export const statuses = ["pending", "accepted", "waitlisted", "rejected", "withdrawn"];
 
@@ -25,6 +33,7 @@ export type TableView = {
   sort: Sort | null;
   /** Statuses to show, or `null` for all of them. */
   statuses: string[] | null;
+  decisions: string[] | null;
   /** Filters keyed by the ID of an added question column. */
   filters: Record<string, FieldFilter>;
 };
@@ -33,6 +42,7 @@ export const emptyView = (): TableView => ({
   columns: [],
   sort: null,
   statuses: null,
+  decisions: null,
   filters: {},
 });
 
@@ -154,6 +164,7 @@ export function applyView(applications: Application[], questions: Question[], vi
   const visible = applications.filter(
     (application) =>
       (view.statuses === null || view.statuses.includes(application.status ?? "")) &&
+      (view.decisions === null || view.decisions.includes(decisionState(application))) &&
       filters.every(({ id, question, filter }) =>
         matchesFilter(question, application.data[id], filter),
       ),
@@ -217,6 +228,12 @@ function restoreFilter(
   }
 }
 
+function restoreSelection(saved: unknown, options: string[]) {
+  if (!Array.isArray(saved)) return null;
+  const shown = options.filter((option) => saved.includes(option));
+  return shown.length === options.length ? null : shown;
+}
+
 /**
  * Reads a view saved by {@link serializeView}. Columns for questions no longer on the form are
  * dropped with their filters and sort, and anything unreadable starts from the default view.
@@ -245,11 +262,8 @@ export function restoreView(
     );
   }
 
-  const savedStatuses: unknown = parsed.statuses;
-  if (Array.isArray(savedStatuses)) {
-    const shown = statuses.filter((status) => savedStatuses.includes(status));
-    view.statuses = shown.length === statuses.length ? null : shown;
-  }
+  view.statuses = restoreSelection(parsed.statuses, statuses);
+  view.decisions = restoreSelection(parsed.decisions, decisionStates);
 
   if (isRecord(parsed.filters)) {
     for (const id of view.columns) {

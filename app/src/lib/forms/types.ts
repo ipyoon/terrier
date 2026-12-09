@@ -18,7 +18,7 @@ export type FieldErrors = Record<string, string>;
 export type FileRules = components["schemas"]["FileField"];
 
 /** An uploaded file, keyed by its ID in {@link Answers}. */
-export type AttachedFile = { filename: string; href: string };
+export type AttachedFile = { filename: string; href: string; previewHref?: string };
 
 /** Uploads a file for a `file` field and resolves to the file ID to store as its answer. */
 export type Upload = (field: Field, file: File) => Promise<string>;
