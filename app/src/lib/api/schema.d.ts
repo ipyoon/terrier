@@ -282,6 +282,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/hackathons/{slug}/decision-email": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations["read_decision_email"];
+    put: operations["save_decision_email"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/hackathons/{slug}/organizer-access": {
     parameters: {
       query?: never;
@@ -490,6 +506,21 @@ export interface components {
        * @description The application `version` this decision is based on.
        */
       version: number;
+    };
+    DecisionEmailConfiguration: {
+      settings: components["schemas"]["DecisionEmailSettings"];
+      /** Format: int32 */
+      version: number;
+    };
+    DecisionEmailSettings: {
+      accepted: components["schemas"]["DecisionEmailTemplate"];
+      enabled: boolean;
+      rejected: components["schemas"]["DecisionEmailTemplate"];
+      waitlisted: components["schemas"]["DecisionEmailTemplate"];
+    };
+    DecisionEmailTemplate: {
+      message: string;
+      subject: string;
     };
     /** @description One application in a bulk decision. */
     DecisionTarget: {
@@ -1986,6 +2017,84 @@ export interface operations {
         };
       };
       500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  read_decision_email: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        slug: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DecisionEmailConfiguration"];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  save_decision_email: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        slug: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DecisionEmailConfiguration"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DecisionEmailConfiguration"];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      422: {
         headers: {
           [name: string]: unknown;
         };

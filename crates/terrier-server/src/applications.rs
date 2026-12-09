@@ -1109,6 +1109,7 @@ async fn release_confirmed(
     let hackathon_id = auth.data.hackathon_id;
     let list = audited!(audit, Scope::HackathonExclusive(hackathon_id), |db| {
         let released = release(db, hackathon_id, &versions, all).await?;
+        crate::decision_email::enqueue(db, hackathon_id, &released).await?;
         list_views(db, released, ApplicationAccess::Manager).await
     })
     .await?;

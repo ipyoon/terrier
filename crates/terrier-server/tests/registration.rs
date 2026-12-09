@@ -2006,3 +2006,66 @@ async fn edit_setting_locks_submitted_answers_but_allows_drafts_and_retries() ->
     assert_eq!(updated["data"]["school"], "CMU");
     app.close().await
 }
+
+#[tokio::test]
+async fn decision_email_snapshots_follow_releases() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let manager = app.login("email-manager").await?;
+    let first = app.login("first-applicant").await?;
+    let second = app.login("second-applicant").await?;
+    let id = hackathon(&app, "emails", "1 day").await?;
+    organizer(&app, id, manager.user_id, "'application_management'").await?;
+
+    let path = "/api/hackathons/emails/decision-email";
+    assert_eq!(
+        get(&app, Some(&first), path).await?.0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, mut configuration) = get(&app, Some(&manager), path).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(configuration["settings"]["enabled"], false);
+    configuration["settings"]["enabled"] = json!(true);
+    configuration["settings"]["accepted"]["subject"] = json!("Welcome to {hackathon}");
+    assert_eq!(
+        put(&app, &manager, path, configuration.clone()).await?.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        put(&app, &manager, path, configuration).await?.0,
+        StatusCode::CONFLICT
+    );
+
+    let mut targets = Vec::new();
+    for applicant in [&first, &second] {
+        let version = submitted(&app, applicant, "emails").await?;
+        targets.push(json!({"user_id": applicant.user_id, "version": version}));
+    }
+    let (status, _) = decide_all(
+        &app,
+        &manager,
+        "emails",
+        json!({"status": "accepted", "applications": targets}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let count = || scalar(&app, "SELECT count(*) AS value FROM decision_email_outbox");
+    assert_eq!(count().await?, 0);
+
+    let (status, _) = release_all(&app, &manager, "emails").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(count().await?, 2);
+    assert_eq!(
+        scalar(
+            &app,
+            "SELECT count(*) AS value FROM decision_email_outbox
+            WHERE subject = 'Welcome to Fixture' AND application_path = 'hackathons/emails/apply/'
+              AND recipient IN ('first-applicant@example.com', 'second-applicant@example.com')"
+        )
+        .await?,
+        2,
+    );
+    let (status, _) = release_all(&app, &manager, "emails").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(count().await?, 2);
+    app.close().await
+}

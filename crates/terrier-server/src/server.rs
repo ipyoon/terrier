@@ -7,7 +7,7 @@ use std::{
 use anyhow::Context;
 use axum::{Extension, Json, Router, routing::get};
 use terrier_server::auth::{config::AuthConfig, middleware::application_routes, oidc, session};
-use terrier_server::{state::AppState, storage::Storage};
+use terrier_server::{decision_email::DecisionEmailDelivery, state::AppState, storage::Storage};
 use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
 use utoipa::OpenApi;
@@ -81,6 +81,7 @@ pub async fn run() -> anyhow::Result<()> {
 
     let database_url = std::env::var("DATABASE_URL").context("DATABASE_URL must be set")?;
     let config = Arc::new(AuthConfig::from_env()?);
+    let email_delivery = DecisionEmailDelivery::from_env(config.app_url.clone())?;
     let valkey_url = std::env::var("VALKEY_URL").context("VALKEY_URL must be set")?;
     let storage = Storage::from_env()?;
     storage.check().await?;
@@ -112,6 +113,7 @@ pub async fn run() -> anyhow::Result<()> {
 
     tracing::info!("listening on {addr}");
     let listener = TcpListener::bind(&addr).await?;
+    let email_worker = email_delivery.map(|delivery| tokio::spawn(delivery.run(db.clone())));
     let metadata_refresh = tokio::spawn(oidc::refresh_metadata(metadata_client));
     let upload_cleanup = tokio::spawn(terrier_server::files::remove_unused_uploads_hourly(
         db, storage,
@@ -121,6 +123,9 @@ pub async fn run() -> anyhow::Result<()> {
         .await;
     metadata_refresh.abort();
     upload_cleanup.abort();
+    if let Some(worker) = email_worker {
+        worker.abort();
+    }
     result?;
 
     Ok(())

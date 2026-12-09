@@ -1,6 +1,7 @@
 pub mod applications;
 pub mod audit;
 pub mod auth;
+pub mod decision_email;
 pub mod directory;
 pub mod entities;
 pub mod error;
