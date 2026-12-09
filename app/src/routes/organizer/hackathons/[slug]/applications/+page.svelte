@@ -24,6 +24,8 @@
   } from "$lib/applications/table-view";
   import ApplicationReview from "$lib/components/organizer/ApplicationReview.svelte";
 
+  import DecisionEmailSettings from "$lib/components/organizer/DecisionEmailSettings.svelte";
+
   type Application = components["schemas"]["Application"];
 
   let applications = $state<Application[] | null>(null);
@@ -62,6 +64,9 @@
   }
 
   // Questions organizers can add as table columns or CSV answers. File questions are left out.
+  let eventName = $state<string | null>(null);
+  let emailDialog = $state<HTMLDialogElement>();
+  let emailOpen = $state(false);
   let questions = $state<Question[]>([]);
   let questionsError = $state<string | null>(null);
   let confirmationDeadline = $state<string | null>(null);
@@ -75,6 +80,8 @@
     const initialLoad = load(current);
     chosen = [];
     questions = [];
+    eventName = null;
+    emailDialog?.close();
     questionsError = null;
     confirmationDeadline = null;
     view = emptyView();
@@ -91,6 +98,7 @@
           return;
         }
 
+        eventName = data.settings.name;
         confirmationDeadline = data.settings.confirmation_deadline ?? null;
         questions = (data.settings.application_schema.sections ?? [])
           .flatMap((section) => section.rows.flat())
@@ -397,7 +405,24 @@
   </button>
 {/snippet}
 
-<h1>Applications</h1>
+<div class="applications-heading">
+  <h1>Applications</h1>
+  {#if canManage && eventName}
+    <button type="button" class="secondary" onclick={() => {
+      emailOpen = true;
+      emailDialog?.showModal();
+    }}>Decision emails</button>
+  {/if}
+</div>
+
+<dialog class="email-dialog" aria-label="Decision emails" bind:this={emailDialog} onclose={() => {
+  if (!emailDialog?.open) emailOpen = false;
+}}>
+  <button type="button" class="secondary email-close" onclick={() => emailDialog?.close()}>Close</button>
+  {#if emailOpen && eventName}
+    <DecisionEmailSettings {slug} name={eventName} />
+  {/if}
+</dialog>
 
 {#if canManage}
   <details class="export">
@@ -757,6 +782,32 @@
 </dialog>
 
 <style>
+  .applications-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+
+  .email-dialog {
+    box-sizing: border-box;
+    width: min(58rem, calc(100% - 2rem));
+    max-height: calc(100% - 2rem);
+    border: 1px solid var(--line);
+    border-radius: 1rem;
+    padding: clamp(1rem, 3vw, 1.5rem);
+    background: var(--surface, white);
+  }
+
+  .email-dialog::backdrop {
+    background: rgb(0 0 0 / 35%);
+  }
+
+  .email-close {
+    float: right;
+  }
+
   .export {
     margin: 0 0 1.5rem;
     padding: 1rem 1.5rem;

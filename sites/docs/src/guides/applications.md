@@ -188,3 +188,11 @@ The CSV always starts with name, email and status. `fields` adds answers to ques
 `GET /api/hackathons/{slug}/users` lists hackers who opted into the directory. Each entry has `user_id`, `display_name` and `profile`. `profile` holds only the fields named in the hackathon's `directory_fields`. Confirmed attendees and organizers of the hackathon may read it; others get 403.
 
 See [Authentication](authentication.md), [API errors](../reference/api-errors.md), and [Frontend development](frontend.md) for shared behavior.
+
+## Decision emails
+
+In **Applications**, open **Decision emails** to edit the subject and message for each outcome. Use `{hackathon}` to insert the hackathon name. Terrier adds the application link and includes the saved confirmation deadline for accepted applicants when one applies.
+
+Turn on **Email applicants when decisions are released** to queue emails for future releases. Saving preliminary decisions and editing templates do not queue messages. Each release uses the saved template at the time of release. Email delivery runs separately from decision publication.
+
+Production uses the SMTP settings supplied by Governance. To capture messages on a local test instance instead, set `DECISION_EMAIL_CAPTURE_DIR` to an existing private directory and omit the SMTP configuration. The server writes an EML file for each delivery. Use a disposable database and synthetic applicants for previews.
