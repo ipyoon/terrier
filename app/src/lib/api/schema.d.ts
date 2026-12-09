@@ -736,6 +736,11 @@ export interface components {
       submission_deadline: string;
       /** Format: date-time */
       team_formation_deadline: string;
+      /**
+       * @description IANA time zone for the event. Omit to retain the current setting on update.
+       *     Defaults to America/New_York on create.
+       */
+      time_zone?: string | null;
     };
     UpdateHackathon: {
       is_active?: boolean | null;

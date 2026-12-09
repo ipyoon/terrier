@@ -229,6 +229,22 @@ pub(crate) async fn enqueue(
         let safe_name = event.name.replace(char::is_control, " ");
         let subject = template.subject.trim().replace("{hackathon}", &safe_name);
         let message = template.message.trim().replace("{hackathon}", &event.name);
+        let confirmation_deadline_label = model
+            .confirmation_deadline
+            .map(|deadline| {
+                let zone = jiff::tz::TimeZone::get(&event.time_zone)?;
+                let timestamp: jiff::Timestamp = deadline.to_rfc3339().parse()?;
+                let local = timestamp.to_zoned(zone);
+                let format = if event.confirmation_window_days.is_some() {
+                    "%B %-d, %Y"
+                } else {
+                    "%B %-d, %Y at %-I:%M %p %Z"
+                };
+                Ok::<_, jiff::Error>(local.strftime(format).to_string())
+            })
+            .transpose()
+            .context("format confirmation deadline")
+            .map_err(ApiError::Internal)?;
         outbox::Entity::insert(outbox::ActiveModel {
             id: Set(Uuid::new_v4()),
             application_id: Set(model.id),
@@ -238,6 +254,7 @@ pub(crate) async fn enqueue(
             message: Set(message),
             application_path: Set(path.clone()),
             confirmation_deadline: Set(model.confirmation_deadline),
+            confirmation_deadline_label: Set(confirmation_deadline_label),
             ..Default::default()
         })
         .exec_without_returning(db)

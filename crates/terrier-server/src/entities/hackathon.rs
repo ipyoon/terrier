@@ -43,6 +43,8 @@ pub struct Model {
     pub confirmation_deadline: Option<DateTimeWithTimeZone>,
     pub confirmation_window_days: Option<i32>,
     pub allow_application_edits: bool,
+    #[sea_orm(column_type = "Text")]
+    pub time_zone: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

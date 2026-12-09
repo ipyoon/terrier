@@ -77,6 +77,9 @@ struct Settings {
     /// Whether applicants can edit a submitted application while it is under review.
     /// Omit to retain the current setting on update. Defaults to true on create.
     allow_application_edits: Option<bool>,
+    /// IANA time zone for the event. Omit to retain the current setting on update.
+    /// Defaults to America/New_York on create.
+    time_zone: Option<String>,
 }
 
 impl Settings {
@@ -165,6 +168,14 @@ impl Settings {
                 format!("Use 1 to {MAX_CONFIRMATION_WINDOW_DAYS} days."),
             );
         }
+        if self.time_zone.as_deref().is_some_and(|zone| {
+            zone.is_empty() || zone.trim() != zone || jiff::tz::TimeZone::get(zone).is_err()
+        }) {
+            errors.insert(
+                "settings.time_zone".into(),
+                "Enter a valid IANA time zone.".into(),
+            );
+        }
         validate_file_fields(&self.file_fields, &mut errors);
         if !errors.is_empty() {
             return Err(ApiError::Validation(errors));
@@ -187,6 +198,10 @@ impl Settings {
             && self.confirmation_deadline == current.confirmation_deadline
             && self.confirmation_window_days == current.confirmation_window_days
             && self
+                .time_zone
+                .as_ref()
+                .is_none_or(|zone| *zone == current.time_zone)
+            && self
                 .allow_application_edits
                 .is_none_or(|allowed| allowed == current.allow_application_edits)
     }
@@ -207,6 +222,9 @@ impl Settings {
         model.confirmation_window_days = Set(self.confirmation_window_days);
         if let Some(allowed) = self.allow_application_edits {
             model.allow_application_edits = Set(allowed);
+        }
+        if let Some(zone) = self.time_zone {
+            model.time_zone = Set(zone);
         }
         model.file_fields = Set(serde_json::to_value(self.file_fields)
             .context("serialize file fields")
@@ -262,6 +280,7 @@ impl TryFrom<hackathon::Model> for Hackathon {
                 confirmation_deadline: model.confirmation_deadline,
                 confirmation_window_days: model.confirmation_window_days,
                 allow_application_edits: Some(model.allow_application_edits),
+                time_zone: Some(model.time_zone),
             },
         })
     }

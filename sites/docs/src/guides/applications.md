@@ -154,7 +154,7 @@ Each application follows the rules above, and `reason` applies to all of them. T
 
 ## Release decisions
 
-Releasing shows applicants their preliminary decisions. Accepted applicants get `attendance_status` `pending` and a `confirmation_deadline` from the hackathon's [confirmation deadline setting](hackathon-setup.md#confirmation-deadline), counted from the release when it is a number of days. Each release is recorded in the audit log.
+Releasing shows applicants their preliminary decisions. Accepted applicants get `attendance_status` `pending` and a `confirmation_deadline` from the hackathon's [confirmation deadline setting](hackathon-setup.md#confirmation-deadline), ending at the close of the calculated day in the hackathon time zone when configured as a number of days. Each release is recorded in the audit log.
 
 - `POST /api/hackathons/{slug}/applications/release` with `{"applications": [{"user_id": "...", "version": 4}]}` releases those confirmed versions. Each must have a recorded decision. Applicants with only a published decision are left as they are.
 - `POST /api/hackathons/{slug}/applications/release-all` takes the same body and releases only if it matches every preliminary decision in the hackathon.

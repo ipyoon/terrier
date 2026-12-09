@@ -1340,7 +1340,7 @@ async fn acceptance_sets_the_configured_confirmation_deadline() -> anyhow::Resul
     };
     let accept = |version: &Value| json!({"status": "accepted", "version": version});
 
-    set("confirmation_window_days=7").await?;
+    set("confirmation_window_days=7, time_zone='America/Los_Angeles'").await?;
     let version = submitted(&app, &rolling, "confirm").await?;
     let (status, _) = decide(&app, &manager, "confirm", rolling.user_id, accept(&version)).await?;
     assert_eq!(status, StatusCode::OK);
@@ -1350,9 +1350,9 @@ async fn acceptance_sets_the_configured_confirmation_deadline() -> anyhow::Resul
         &app,
         &format!(
             "SELECT count(*) AS value FROM application WHERE user_id='{}'
-                AND confirmation_deadline
-                    BETWEEN decision_released_at + interval '7 days' - interval '1 minute'
-                    AND decision_released_at + interval '7 days' + interval '1 minute'",
+                AND confirmation_deadline AT TIME ZONE 'America/Los_Angeles' =
+                    (decision_released_at AT TIME ZONE 'America/Los_Angeles')::date
+                    + interval '8 days' - interval '1 microsecond'",
             rolling.user_id
         ),
     )
@@ -2016,6 +2016,12 @@ async fn decision_email_snapshots_follow_releases() -> anyhow::Result<()> {
     let id = hackathon(&app, "emails", "1 day").await?;
     organizer(&app, id, manager.user_id, "'application_management'").await?;
 
+    fixture(
+        &app,
+        Scope::HackathonExclusive(id),
+        format!("UPDATE hackathon SET confirmation_window_days=7 WHERE id='{id}'"),
+    )
+    .await?;
     let path = "/api/hackathons/emails/decision-email";
     assert_eq!(
         get(&app, Some(&first), path).await?.0,
@@ -2059,6 +2065,9 @@ async fn decision_email_snapshots_follow_releases() -> anyhow::Result<()> {
             &app,
             "SELECT count(*) AS value FROM decision_email_outbox
             WHERE subject = 'Welcome to Fixture' AND application_path = 'hackathons/emails/apply/'
+              AND confirmation_deadline_label = to_char(
+                  confirmation_deadline AT TIME ZONE 'America/New_York', 'FMMonth FMDD, YYYY'
+              )
               AND recipient IN ('first-applicant@example.com', 'second-applicant@example.com')"
         )
         .await?,

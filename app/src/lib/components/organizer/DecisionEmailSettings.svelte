@@ -6,11 +6,12 @@
   type Configuration = components["schemas"]["DecisionEmailConfiguration"];
   type Outcome = "accepted" | "waitlisted" | "rejected";
 
-  let { slug, name, confirmationDeadline, confirmationWindowDays }: {
+  let { slug, name, confirmationDeadline, confirmationWindowDays, timeZone }: {
     slug: string;
     name: string;
     confirmationDeadline: string | null;
     confirmationWindowDays: number | null;
+    timeZone: string;
   } = $props();
   let configuration = $state<Configuration>();
   let outcome = $state<Outcome>("accepted");
@@ -22,14 +23,26 @@
   let errors = $state<Record<string, string>>({});
   let template = $derived(configuration?.settings[outcome]);
   let now = $state(Date.now());
-  const deadline = $derived(
-    confirmationDeadline ? Date.parse(confirmationDeadline)
-      : confirmationWindowDays === null ? null
-      : now + confirmationWindowDays * 86_400_000,
-  );
-  const deadlineExpired = $derived(deadline !== null && deadline <= now);
-  const deadlineDate = new Intl.DateTimeFormat("en-US", { dateStyle: "long", timeZone: "UTC" });
-  const deadlineTime = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
+  const fixedDeadline = $derived(confirmationDeadline ? Date.parse(confirmationDeadline) : null);
+  const deadlineExpired = $derived(fixedDeadline !== null && fixedDeadline <= now);
+  const localDate = $derived(new Intl.DateTimeFormat("en-US", { dateStyle: "long", timeZone }));
+  const localTime = $derived(new Intl.DateTimeFormat("en-US", {
+    hour: "numeric", minute: "2-digit", timeZone, timeZoneName: "short",
+  }));
+  const calendarDate = $derived(new Intl.DateTimeFormat("en-CA", {
+    year: "numeric", month: "2-digit", day: "2-digit", timeZone,
+  }));
+  const dateOnly = new Intl.DateTimeFormat("en-US", { dateStyle: "long", timeZone: "UTC" });
+  const deadlineLabel = $derived.by(() => {
+    if (fixedDeadline !== null)
+      return `${localDate.format(fixedDeadline)} at ${localTime.format(fixedDeadline)}`;
+    if (confirmationWindowDays === null) return null;
+    const parts = calendarDate.formatToParts(now);
+    const year = Number(parts.find((part) => part.type === "year")?.value);
+    const month = Number(parts.find((part) => part.type === "month")?.value);
+    const day = Number(parts.find((part) => part.type === "day")?.value);
+    return dateOnly.format(Date.UTC(year, month - 1, day + confirmationWindowDays));
+  });
   let applicationUrl = $derived(new URL(`/hackathons/${slug}/apply/`, location.origin).href);
 
   async function load() {
@@ -123,8 +136,8 @@
           <p class="subject">{render(template.subject)}</p>
           <div class="message">
             <p>{render(template.message.trim())}</p>
-            {#if outcome === "accepted" && deadline !== null && !deadlineExpired}
-              <p>Confirm by {deadlineDate.format(deadline)} at {deadlineTime.format(deadline)} +00:00.</p>
+            {#if outcome === "accepted" && deadlineLabel && !deadlineExpired}
+              <p>Confirm by {deadlineLabel}.</p>
             {/if}
             <p>Open your application: {applicationUrl}</p>
           </div>
@@ -214,16 +227,14 @@
   }
 
   .message {
-    white-space: pre-wrap;
+    display: grid;
+    gap: 0.625rem;
     line-height: 1.5;
   }
 
   .message p {
     margin: 0;
-  }
-
-  .message p + p {
-    margin-top: 1rem;
+    white-space: pre-wrap;
   }
 
   .hint {

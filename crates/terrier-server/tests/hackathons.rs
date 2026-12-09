@@ -419,6 +419,7 @@ async fn application_managers_can_edit_only_the_form() -> anyhow::Result<()> {
     for (key, value) in [
         ("confirmation_deadline", json!("2027-01-05T00:00:00Z")),
         ("confirmation_window_days", json!(7)),
+        ("time_zone", json!("America/Los_Angeles")),
     ] {
         let mut also_deadline = form_only.clone();
         also_deadline[key] = value;

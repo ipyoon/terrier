@@ -837,7 +837,7 @@ pub(crate) async fn open_hackathon(
         .column(hackathon::Column::AllowApplicationEdits)
         .column(hackathon::Column::FileFields)
         .column(hackathon::Column::ApplicationSchema)
-        .expr_as(Expr::cust("clock_timestamp()"), "now")
+        .expr_as(Expr::cust("statement_timestamp()"), "now")
         .into_model::<StoredRules>()
         .one(db)
         .await?
@@ -1164,9 +1164,13 @@ async fn confirmation_rules(
     hackathon::Entity::find_by_id(hackathon_id)
         .select_only()
         .column(hackathon::Column::ConfirmationDeadline)
-        .expr_as(Expr::cust("clock_timestamp()"), "now")
+        .expr_as(Expr::cust("statement_timestamp()"), "now")
         .expr_as(
-            Expr::cust("clock_timestamp() + make_interval(days => confirmation_window_days)"),
+            Expr::cust(
+                "(date_trunc('day', statement_timestamp() AT TIME ZONE time_zone)
+                    + make_interval(days => confirmation_window_days + 1)
+                    - interval '1 microsecond') AT TIME ZONE time_zone",
+            ),
             "window_deadline",
         )
         .into_model::<ConfirmationRules>()

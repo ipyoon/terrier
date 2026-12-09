@@ -54,7 +54,7 @@ The organizer screens require organizer access for the selected hackathon, inclu
 Accepted applicants confirm their attendance by a deadline. Set at most one of these, or neither for no deadline:
 
 - `confirmation_deadline`: a fixed date for everyone, no earlier than `application_deadline`.
-- `confirmation_window_days`: each applicant gets this many days after acceptance, from 1 to 365.
+- `confirmation_window_days`: acceptances expire at the end of the calendar day that many days after release, in the hackathon time zone. Choose 1 to 365 days. The default time zone is `America/New_York`.
 
 Accepting an applicant copies the fixed date, or acceptance time plus the window, into that application's `confirmation_deadline`. Changing the setting later does not move deadlines already given. Accepting fails with 409 once a fixed date has passed. The application page disables Accept after that date.
 

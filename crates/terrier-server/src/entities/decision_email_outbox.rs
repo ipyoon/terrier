@@ -24,6 +24,8 @@ pub struct Model {
     pub attempts: i32,
     pub next_attempt_at: DateTimeWithTimeZone,
     pub lease_id: Option<Uuid>,
+    #[sea_orm(column_type = "Text", nullable)]
+    pub confirmation_deadline_label: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

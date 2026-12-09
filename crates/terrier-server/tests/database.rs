@@ -642,7 +642,7 @@ async fn decision_release_migration_marks_existing_decisions_released() -> anyho
     use terrier_server::audit::Scope;
     let database = TestDatabase::new().await?;
     let db = &database.state.db;
-    Migrator::up(db, Some(u32::try_from(Migrator::migrations().len() - 4)?)).await?;
+    Migrator::up(db, Some(u32::try_from(Migrator::migrations().len() - 5)?)).await?;
     let f = DomainFixture::new(db).await?;
     mutate(db, Scope::Hackathon(f.hackathon), format!(
         "INSERT INTO application(id,user_id,hackathon_id,status,data,submitted_at,decided_at,attendance_status)
@@ -690,7 +690,7 @@ async fn preliminary_decision_migration_preserves_released_status() -> anyhow::R
     use terrier_server::audit::Scope;
     let database = TestDatabase::new().await?;
     let db = &database.state.db;
-    Migrator::up(db, Some(u32::try_from(Migrator::migrations().len() - 3)?)).await?;
+    Migrator::up(db, Some(u32::try_from(Migrator::migrations().len() - 4)?)).await?;
     let fixture = DomainFixture::new(db).await?;
     mutate(db, Scope::Hackathon(fixture.hackathon), format!(
         "INSERT INTO application(id,user_id,hackathon_id,status,data,submitted_at,decision_released_at)

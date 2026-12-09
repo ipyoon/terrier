@@ -71,6 +71,7 @@
   let questionsError = $state<string | null>(null);
   let confirmationDeadline = $state<string | null>(null);
   let confirmationWindowDays = $state<number | null>(null);
+  let timeZone = $state("America/New_York");
   let chosen = $state<string[]>([]);
   let view = $state<TableView>(emptyView());
   let viewSaving = $state(false);
@@ -86,6 +87,7 @@
     questionsError = null;
     confirmationDeadline = null;
     confirmationWindowDays = null;
+    timeZone = "America/New_York";
     view = emptyView();
     viewSaving = false;
     viewError = null;
@@ -103,6 +105,7 @@
         eventName = data.settings.name;
         confirmationDeadline = data.settings.confirmation_deadline ?? null;
         confirmationWindowDays = data.settings.confirmation_window_days ?? null;
+        timeZone = data.settings.time_zone ?? "America/New_York";
         questions = (data.settings.application_schema.sections ?? [])
           .flatMap((section) => section.rows.flat())
           .filter((field) => field.type !== "file" && field.type !== "display_text");
@@ -423,7 +426,7 @@
 }}>
   <button type="button" class="secondary email-close" onclick={() => emailDialog?.close()}>Close</button>
   {#if emailOpen && eventName}
-    <DecisionEmailSettings {slug} name={eventName} {confirmationDeadline} {confirmationWindowDays} />
+    <DecisionEmailSettings {slug} name={eventName} {confirmationDeadline} {confirmationWindowDays} {timeZone} />
   {/if}
 </dialog>
 

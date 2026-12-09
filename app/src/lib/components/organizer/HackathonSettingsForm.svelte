@@ -17,6 +17,7 @@
   // Copy the starting values once; the edit page remounts this form via {#key} after saves/reloads.
   let form = $state(untrack(() => ({
     ...initial,
+    time_zone: initial.time_zone ?? "America/New_York",
     allow_application_edits: initial.allow_application_edits ?? true,
     bug_report_url: initial.bug_report_url ?? "",
     application_deadline: toLocalInput(initial.application_deadline),
@@ -47,6 +48,12 @@
 
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email))
       e.contact_email = "Enter a valid email address, like organizers@example.com.";
+
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: form.time_zone.trim() });
+    } catch {
+      e.time_zone = "Enter a valid IANA time zone.";
+    }
 
     const reportUrl = form.bug_report_url.trim();
 
@@ -89,6 +96,7 @@
     try {
       const result = await onSubmit({
         ...form,
+        time_zone: form.time_zone.trim(),
         bug_report_url: form.bug_report_url.trim() || null,
         application_deadline: fromLocalInput(form.application_deadline),
         team_formation_deadline: fromLocalInput(form.team_formation_deadline),
@@ -189,6 +197,11 @@
 
   <fieldset>
     <legend>Attendance confirmation</legend>
+    <div class="field">
+      <label for="time_zone">Hackathon time zone</label>
+      <input id="time_zone" type="text" bind:value={form.time_zone} placeholder="America/New_York" />
+      {#if errors.time_zone}<p>{errors.time_zone}</p>{/if}
+    </div>
     <div class="field">
       <label for="confirmation">Accepted applicants confirm by</label>
       <select id="confirmation" bind:value={confirmation}>

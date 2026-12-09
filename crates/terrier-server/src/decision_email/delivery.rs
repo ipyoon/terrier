@@ -174,7 +174,9 @@ impl DecisionEmailDelivery {
             return ResultStatus::Failed;
         };
         let mut body = job.message.clone();
-        if let Some(deadline) = job.confirmation_deadline {
+        if let Some(label) = &job.confirmation_deadline_label {
+            body.push_str(&format!("\n\nConfirm by {label}."));
+        } else if let Some(deadline) = job.confirmation_deadline {
             body.push_str(&format!(
                 "\n\nConfirm by {}.",
                 deadline.format("%B %-d, %Y at %-I:%M %p %:z")

@@ -21,6 +21,7 @@ base64 = "0.22"
 dotenvy.workspace = true
 fred = { version = "10", features = ["i-scripts", "unix-sockets"] }
 infer = "0.22.0"
+jiff = "0.2.39"
 leash = { git = "https://git.cmu.dev/ScottyLabs/leash", branch = "main", version = "0.1.0" }
 lettre = { version = "0.11.25", default-features = false, features = [
   "builder",
