@@ -6,7 +6,12 @@
   type Configuration = components["schemas"]["DecisionEmailConfiguration"];
   type Outcome = "accepted" | "waitlisted" | "rejected";
 
-  let { slug, name }: { slug: string; name: string } = $props();
+  let { slug, name, confirmationDeadline, confirmationWindowDays }: {
+    slug: string;
+    name: string;
+    confirmationDeadline: string | null;
+    confirmationWindowDays: number | null;
+  } = $props();
   let configuration = $state<Configuration>();
   let outcome = $state<Outcome>("accepted");
   let saving = $state(false);
@@ -16,6 +21,15 @@
   let saved = $state("");
   let errors = $state<Record<string, string>>({});
   let template = $derived(configuration?.settings[outcome]);
+  let now = $state(Date.now());
+  const deadline = $derived(
+    confirmationDeadline ? Date.parse(confirmationDeadline)
+      : confirmationWindowDays === null ? null
+      : now + confirmationWindowDays * 86_400_000,
+  );
+  const deadlineExpired = $derived(deadline !== null && deadline <= now);
+  const deadlineDate = new Intl.DateTimeFormat("en-US", { dateStyle: "long", timeZone: "UTC" });
+  const deadlineTime = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" });
   let applicationUrl = $derived(new URL(`/hackathons/${slug}/apply/`, location.origin).href);
 
   async function load() {
@@ -33,7 +47,11 @@
     }
   }
 
-  onMount(() => { void load(); });
+  onMount(() => {
+    void load();
+    const timer = window.setInterval(() => { now = Date.now(); }, 1000);
+    return () => window.clearInterval(timer);
+  });
 
   function edited() {
     saved = "";
@@ -103,11 +121,16 @@
         <div class="preview" aria-label="Email preview">
           <h3>Preview</h3>
           <p class="subject">{render(template.subject)}</p>
-          <div class="message">{render(template.message)}</div>
-          {#if outcome === "accepted"}
-            <p class="hint">A confirmation deadline is included when one applies.</p>
+          <div class="message">
+            <p>{render(template.message.trim())}</p>
+            {#if outcome === "accepted" && deadline !== null && !deadlineExpired}
+              <p>Confirm by {deadlineDate.format(deadline)} at {deadlineTime.format(deadline)} +00:00.</p>
+            {/if}
+            <p>Open your application: {applicationUrl}</p>
+          </div>
+          {#if outcome === "accepted" && deadlineExpired}
+            <p class="hint">The confirmation deadline has passed. Update it before releasing acceptances.</p>
           {/if}
-          <p class="link">Open your application: {applicationUrl}</p>
         </div>
       </div>
       <div class="actions">
@@ -195,11 +218,16 @@
     line-height: 1.5;
   }
 
-  .hint, .link {
-    font-size: 0.875rem;
+  .message p {
+    margin: 0;
+  }
+
+  .message p + p {
+    margin-top: 1rem;
   }
 
   .hint {
+    font-size: 0.875rem;
     margin-block: 0.5rem 0;
   }
 
