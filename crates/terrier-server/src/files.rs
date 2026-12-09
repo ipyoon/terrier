@@ -27,7 +27,10 @@ use utoipa::{IntoParams, OpenApi, ToSchema};
 use uuid::Uuid;
 
 use crate::{
-    applications::{applications_in, ensure_editable, open_hackathon, statement},
+    applications::{
+        applications_in, ensure_editable, ensure_submission_edits_allowed, open_hackathon,
+        statement,
+    },
     audit::{Audit, Scope},
     audited, audited_automatic,
     auth::{
@@ -479,7 +482,8 @@ async fn upload_file(
             .await?
             .ok_or_else(no_application)?;
         ensure_editable(&current)?;
-        open_hackathon(db, hackathon_id).await?;
+        let rules = open_hackathon(db, hackathon_id).await?;
+        ensure_submission_edits_allowed(&current, rules.allow_application_edits)?;
         ensure_upload_room(&current)?;
         storage
             .put(&key, body, &content_type)

@@ -667,6 +667,11 @@ export interface components {
       title: string;
     };
     Settings: {
+      /**
+       * @description Whether applicants can edit a submitted application while it is under review.
+       *     Omit to retain the current setting on update. Defaults to true on create.
+       */
+      allow_application_edits?: boolean | null;
       /** Format: date-time */
       application_deadline: string;
       /** @description The application form. See `Form` for the format. */

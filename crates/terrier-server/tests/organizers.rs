@@ -106,6 +106,7 @@ async fn create_test_hackathon(app: &TestApp) -> anyhow::Result<Uuid> {
                 bug_report_url: Set(None),
                 confirmation_deadline: Set(None),
                 confirmation_window_days: Set(None),
+                allow_application_edits: Set(true),
             }
             .insert(db)
             .await?;

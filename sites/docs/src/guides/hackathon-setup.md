@@ -179,3 +179,5 @@ To move a question with a mouse, drag its six-dot grip. A horizontal line marks 
 **Preview form** opens the applicant view and follows your unsaved changes. Select **Save form** to save the new layout.
 
 Use **Add text** inside a section to give applicants instructions between questions. The text editor supports bold, italics, bulleted lists, and links. Question prompts support bold and italics. Use the grip to move the text to another row or section.
+
+Under **Deadlines**, turn off **Allow edits after submission** to lock submitted answers and attachments. Applicants can still edit drafts before their first submission, withdraw while under review, and respond to offers. New and existing hackathons allow edits by default.

@@ -1954,3 +1954,55 @@ async fn waitlisted_applicant_sees_acceptance_only_after_release_and_can_confirm
     }
     app.close().await
 }
+
+#[tokio::test]
+async fn edit_setting_locks_submitted_answers_but_allows_drafts_and_retries() -> anyhow::Result<()>
+{
+    let app = TestApp::new().await?;
+    let hacker = app.login("edit-setting-applicant").await?;
+    let id = hackathon(&app, "edit-setting", "1 day").await?;
+    fixture(
+        &app,
+        Scope::HackathonExclusive(id),
+        format!("UPDATE hackathon SET allow_application_edits=false WHERE id='{id}'"),
+    )
+    .await?;
+    let path = format!(
+        "/api/hackathons/edit-setting/applications/{}",
+        hacker.user_id
+    );
+    let (status, draft) = put(&app, &hacker, &path, json!({"data":{"school":"CMU"}})).await?;
+    assert_eq!(status, StatusCode::OK);
+    let submit = json!({"data":{"school":"Pitt"},"version":draft["version"],"submit":true});
+    let (status, saved) = put(&app, &hacker, &path, submit.clone()).await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, retry) = put(&app, &hacker, &path, submit).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(retry["version"], saved["version"]);
+    for submit in [false, true] {
+        let (status, _) = put(
+            &app,
+            &hacker,
+            &path,
+            json!({"data":{"school":"CMU"},"version":saved["version"],"submit":submit}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    fixture(
+        &app,
+        Scope::HackathonExclusive(id),
+        format!("UPDATE hackathon SET allow_application_edits=true WHERE id='{id}'"),
+    )
+    .await?;
+    let (status, updated) = put(
+        &app,
+        &hacker,
+        &path,
+        json!({"data":{"school":"CMU"},"version":saved["version"],"submit":true}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["data"]["school"], "CMU");
+    app.close().await
+}

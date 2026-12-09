@@ -28,8 +28,9 @@ export class ApplicationEditor {
 
   status = $derived(this.application?.status ?? null);
   get editable() {
+    const allowEdits = this.hackathon.settings.allow_application_edits !== false;
     return (
-      (this.status === null || this.status === "pending") &&
+      (this.status === null || (this.status === "pending" && allowEdits)) &&
       new Date(this.hackathon.settings.application_deadline).getTime() > this.now
     );
   }

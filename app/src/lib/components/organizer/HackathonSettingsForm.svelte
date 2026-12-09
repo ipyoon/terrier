@@ -17,6 +17,7 @@
   // Copy the starting values once; the edit page remounts this form via {#key} after saves/reloads.
   let form = $state(untrack(() => ({
     ...initial,
+    allow_application_edits: initial.allow_application_edits ?? true,
     bug_report_url: initial.bug_report_url ?? "",
     application_deadline: toLocalInput(initial.application_deadline),
     team_formation_deadline: toLocalInput(initial.team_formation_deadline),
@@ -169,6 +170,11 @@
     <div class="field">
       <label for="application_deadline">Applications close</label>
       <input id="application_deadline" type="datetime-local" bind:value={form.application_deadline} />
+      <label class="edit-setting" for="allow_application_edits">
+        <input id="allow_application_edits" type="checkbox" bind:checked={form.allow_application_edits} />
+        Allow edits after submission
+      </label>
+      {#if errors.allow_application_edits}<p role="alert">{errors.allow_application_edits}</p>{/if}
     </div>
     <div class="field">
       <label for="team_formation_deadline">Teams lock</label>
@@ -212,6 +218,25 @@
 </form>
 
 <style>
+  .edit-setting {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    margin: 0.625rem 0 0;
+    padding-block: 0.125rem;
+    line-height: 1.25;
+    cursor: pointer;
+  }
+
+  .edit-setting input {
+    flex: 0 0 auto;
+    width: 1rem;
+    min-height: 0;
+    height: 1rem;
+    margin: 0;
+    accent-color: var(--accent);
+  }
+
   select {
     box-sizing: border-box;
     display: block;

@@ -681,6 +681,7 @@ async fn write_application(
         file_fields,
         form,
         now,
+        allow_application_edits,
     } = open_hackathon(db, hackathon_id).await?;
     form.apply_identity(&mut answers, account);
 
@@ -695,6 +696,7 @@ async fn write_application(
         {
             return Ok(current.clone());
         }
+        ensure_submission_edits_allowed(current, allow_application_edits)?;
     }
     if existing.as_ref().map(|current| current.version) != version {
         return Err(ApiError::Stale(STALE.into()));
@@ -793,10 +795,23 @@ pub(crate) fn ensure_editable(current: &application::Model) -> Result<(), ApiErr
     Ok(())
 }
 
+pub(crate) fn ensure_submission_edits_allowed(
+    current: &application::Model,
+    allowed: bool,
+) -> Result<(), ApiError> {
+    if !allowed && current.submitted_at.is_some() {
+        return Err(ApiError::Conflict(
+            "This hackathon does not allow edits after submission.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// The application rules of a hackathon that is accepting applications.
 pub(crate) struct OpenHackathon {
     pub file_fields: FileFields,
     pub form: Form,
+    pub allow_application_edits: bool,
     /// The database time at which the deadline was checked.
     pub now: DateTimeWithTimeZone,
 }
@@ -805,6 +820,7 @@ pub(crate) struct OpenHackathon {
 struct StoredRules {
     now: DateTimeWithTimeZone,
     application_deadline: DateTimeWithTimeZone,
+    allow_application_edits: bool,
     file_fields: Value,
     application_schema: Value,
 }
@@ -818,6 +834,7 @@ pub(crate) async fn open_hackathon(
         .filter(hackathon::Column::IsActive.eq(true))
         .select_only()
         .column(hackathon::Column::ApplicationDeadline)
+        .column(hackathon::Column::AllowApplicationEdits)
         .column(hackathon::Column::FileFields)
         .column(hackathon::Column::ApplicationSchema)
         .expr_as(Expr::cust("clock_timestamp()"), "now")
@@ -845,6 +862,7 @@ pub(crate) async fn open_hackathon(
         file_fields,
         form,
         now: stored.now,
+        allow_application_edits: stored.allow_application_edits,
     })
 }
 

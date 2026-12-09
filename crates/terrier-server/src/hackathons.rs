@@ -74,6 +74,9 @@ struct Settings {
     /// Days after acceptance that each applicant has to confirm attendance.
     #[serde(default)]
     confirmation_window_days: Option<i32>,
+    /// Whether applicants can edit a submitted application while it is under review.
+    /// Omit to retain the current setting on update. Defaults to true on create.
+    allow_application_edits: Option<bool>,
 }
 
 impl Settings {
@@ -183,6 +186,9 @@ impl Settings {
             && self.submission_deadline == current.submission_deadline
             && self.confirmation_deadline == current.confirmation_deadline
             && self.confirmation_window_days == current.confirmation_window_days
+            && self
+                .allow_application_edits
+                .is_none_or(|allowed| allowed == current.allow_application_edits)
     }
 
     fn apply(self, model: &mut hackathon::ActiveModel) -> Result<(), ApiError> {
@@ -199,6 +205,9 @@ impl Settings {
         model.application_schema = Set(self.application_schema);
         model.confirmation_deadline = Set(self.confirmation_deadline);
         model.confirmation_window_days = Set(self.confirmation_window_days);
+        if let Some(allowed) = self.allow_application_edits {
+            model.allow_application_edits = Set(allowed);
+        }
         model.file_fields = Set(serde_json::to_value(self.file_fields)
             .context("serialize file fields")
             .map_err(ApiError::Internal)?);
@@ -252,6 +261,7 @@ impl TryFrom<hackathon::Model> for Hackathon {
                 file_fields: parse_file_fields(model.file_fields)?,
                 confirmation_deadline: model.confirmation_deadline,
                 confirmation_window_days: model.confirmation_window_days,
+                allow_application_edits: Some(model.allow_application_edits),
             },
         })
     }

@@ -42,6 +42,7 @@ pub struct Model {
     pub bug_report_url: Option<String>,
     pub confirmation_deadline: Option<DateTimeWithTimeZone>,
     pub confirmation_window_days: Option<i32>,
+    pub allow_application_edits: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
