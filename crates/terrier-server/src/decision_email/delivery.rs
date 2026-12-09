@@ -6,9 +6,15 @@ use lettre::{
     message::{Mailbox, header::ContentType},
     transport::smtp::authentication::Credentials,
 };
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, FromQueryResult, Statement};
+use sea_orm::{
+    ColumnTrait, DatabaseConnection, EntityTrait, ExprTrait, QueryFilter, QueryOrder, QuerySelect,
+    TransactionTrait,
+    sea_query::{Expr, LockBehavior, LockType},
+};
 use url::Url;
 use uuid::Uuid;
+
+use crate::entities::decision_email_outbox as outbox;
 
 enum Transport {
     Capture(PathBuf),
@@ -22,17 +28,6 @@ enum Transport {
 pub struct DecisionEmailDelivery {
     transport: Transport,
     origin: Url,
-}
-
-#[derive(FromQueryResult)]
-struct Job {
-    id: Uuid,
-    recipient: String,
-    subject: String,
-    message: String,
-    application_path: String,
-    confirmation_deadline: Option<sea_orm::entity::prelude::DateTimeWithTimeZone>,
-    attempts: i32,
 }
 
 enum ResultStatus {
@@ -110,21 +105,36 @@ impl DecisionEmailDelivery {
 
     async fn process(&self, db: &DatabaseConnection) -> anyhow::Result<bool> {
         let lease = Uuid::new_v4();
-        let job = Job::find_by_statement(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "WITH claim AS (
-                SELECT id FROM decision_email_outbox
-                WHERE status = 'queued' AND next_attempt_at <= now()
-                ORDER BY next_attempt_at, id
-                LIMIT 1 FOR UPDATE SKIP LOCKED
+        let transaction = db.begin().await?;
+        let job = outbox::Entity::find()
+            .filter(outbox::Column::Status.eq("queued"))
+            .filter(Expr::col(outbox::Column::NextAttemptAt).lte(Expr::current_timestamp()))
+            .order_by_asc(outbox::Column::NextAttemptAt)
+            .order_by_asc(outbox::Column::Id)
+            .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
+            .one(&transaction)
+            .await?;
+        let Some(job) = job else {
+            transaction.commit().await?;
+            return Ok(false);
+        };
+        let claimed = outbox::Entity::update_many()
+            .col_expr(outbox::Column::LeaseId, Expr::val(lease))
+            .col_expr(
+                outbox::Column::Attempts,
+                Expr::col(outbox::Column::Attempts).add(1),
             )
-            UPDATE decision_email_outbox o
-            SET lease_id = $1, attempts = attempts + 1, next_attempt_at = now() + interval '5 minutes'
-            FROM claim WHERE o.id = claim.id
-            RETURNING o.id, recipient, subject, message, application_path, confirmation_deadline, attempts",
-            [lease.into()],
-        )).one(db).await?;
-        let Some(job) = job else { return Ok(false) };
+            .col_expr(
+                outbox::Column::NextAttemptAt,
+                Expr::cust("CURRENT_TIMESTAMP + INTERVAL '5 minutes'"),
+            )
+            .filter(outbox::Column::Id.eq(job.id))
+            .exec_with_returning(&transaction)
+            .await?;
+        let [job]: [outbox::Model; 1] = claimed
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("expected one claimed decision email"))?;
+        transaction.commit().await?;
         let result = if job.attempts > 5 {
             ResultStatus::Failed
         } else {
@@ -138,23 +148,25 @@ impl DecisionEmailDelivery {
                 ("failed", 0)
             }
         };
-        db.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "UPDATE decision_email_outbox SET status = $3, lease_id = NULL,
-                next_attempt_at = now() + make_interval(secs => $4)
-             WHERE id = $1 AND lease_id = $2 AND status = 'queued'",
-            [
-                job.id.into(),
-                lease.into(),
-                status.into(),
-                f64::from(delay).into(),
-            ],
-        ))
-        .await?;
+        outbox::Entity::update_many()
+            .col_expr(outbox::Column::Status, Expr::val(status))
+            .col_expr(outbox::Column::LeaseId, Expr::val(None::<Uuid>))
+            .col_expr(
+                outbox::Column::NextAttemptAt,
+                Expr::cust_with_values(
+                    "CURRENT_TIMESTAMP + make_interval(secs => $1)",
+                    [f64::from(delay)],
+                ),
+            )
+            .filter(outbox::Column::Id.eq(job.id))
+            .filter(outbox::Column::LeaseId.eq(lease))
+            .filter(outbox::Column::Status.eq("queued"))
+            .exec(db)
+            .await?;
         Ok(true)
     }
 
-    async fn deliver(&self, job: &Job) -> ResultStatus {
+    async fn deliver(&self, job: &outbox::Model) -> ResultStatus {
         let Ok(recipient) = job.recipient.parse::<Mailbox>() else {
             return ResultStatus::Failed;
         };

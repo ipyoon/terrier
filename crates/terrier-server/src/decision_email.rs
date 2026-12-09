@@ -4,7 +4,11 @@ use std::collections::BTreeMap;
 
 use anyhow::Context;
 use axum::{Json, Router, extract::State, routing::get};
-use sea_orm::{ConnectionTrait, DatabaseTransaction, DbBackend, EntityTrait, Statement};
+use sea_orm::{
+    ActiveValue::Set,
+    ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, QueryFilter,
+    sea_query::{Expr, OnConflict},
+};
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
 use uuid::Uuid;
@@ -13,7 +17,10 @@ use crate::{
     audit::{Audit, Scope},
     audited,
     auth::policy::{Auth, ManageApplications},
-    entities::{application, hackathon, sea_orm_active_enums::ApplicationStatus, user},
+    entities::{
+        application, decision_email_outbox as outbox, decision_email_settings as email_settings,
+        hackathon, sea_orm_active_enums::ApplicationStatus, user,
+    },
     error::{ApiError, ErrorResponse},
     state::AppState,
 };
@@ -102,17 +109,13 @@ async fn configuration(
     db: &impl ConnectionTrait,
     hackathon_id: Uuid,
 ) -> Result<DecisionEmailConfiguration, ApiError> {
-    let row = db
-        .query_one_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "SELECT version, settings FROM decision_email_settings WHERE hackathon_id = $1",
-            [hackathon_id.into()],
-        ))
-        .await?;
-    match row {
+    match email_settings::Entity::find_by_id(hackathon_id)
+        .one(db)
+        .await?
+    {
         Some(row) => Ok(DecisionEmailConfiguration {
-            version: row.try_get("", "version")?,
-            settings: serde_json::from_value(row.try_get("", "settings")?)
+            version: row.version,
+            settings: serde_json::from_value(row.settings)
                 .context("read decision email settings")
                 .map_err(ApiError::Internal)?,
         }),
@@ -161,13 +164,20 @@ async fn save(
         let settings = serde_json::to_value(&input.settings)
             .context("serialize decision email settings")
             .map_err(ApiError::Internal)?;
-        db.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "INSERT INTO decision_email_settings (hackathon_id, version, settings)
-             VALUES ($1, $2, $3) ON CONFLICT (hackathon_id)
-             DO UPDATE SET version = EXCLUDED.version, settings = EXCLUDED.settings",
-            [id.into(), version.into(), settings.into()],
-        ))
+        email_settings::Entity::insert(email_settings::ActiveModel {
+            hackathon_id: Set(id),
+            version: Set(version),
+            settings: Set(settings),
+        })
+        .on_conflict(
+            OnConflict::column(email_settings::Column::HackathonId)
+                .update_columns([
+                    email_settings::Column::Version,
+                    email_settings::Column::Settings,
+                ])
+                .to_owned(),
+        )
+        .exec_without_returning(db)
         .await?;
         Ok(DecisionEmailConfiguration {
             version,
@@ -183,19 +193,16 @@ pub(crate) async fn enqueue(
     hackathon_id: Uuid,
     released: &[application::Model],
 ) -> Result<(), ApiError> {
-    let settings = configuration(db, hackathon_id).await?.settings;
     if released.is_empty() {
         return Ok(());
     }
-    for model in released {
-        db.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "UPDATE decision_email_outbox SET status = 'superseded'
-             WHERE application_id = $1 AND status = 'queued'",
-            [model.id.into()],
-        ))
+    outbox::Entity::update_many()
+        .col_expr(outbox::Column::Status, Expr::val("superseded"))
+        .filter(outbox::Column::ApplicationId.is_in(released.iter().map(|model| model.id)))
+        .filter(outbox::Column::Status.eq("queued"))
+        .exec(db)
         .await?;
-    }
+    let settings = configuration(db, hackathon_id).await?.settings;
     if !settings.enabled {
         return Ok(());
     }
@@ -222,14 +229,19 @@ pub(crate) async fn enqueue(
         let safe_name = event.name.replace(char::is_control, " ");
         let subject = template.subject.trim().replace("{hackathon}", &safe_name);
         let message = template.message.trim().replace("{hackathon}", &event.name);
-        db.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Postgres,
-            "INSERT INTO decision_email_outbox
-                 (id, application_id, release_version, recipient, subject, message, application_path, confirmation_deadline)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-            [Uuid::new_v4().into(), model.id.into(), model.version.into(), recipient.email.into(),
-             subject.into(), message.into(), path.clone().into(), model.confirmation_deadline.into()],
-        )).await?;
+        outbox::Entity::insert(outbox::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            application_id: Set(model.id),
+            release_version: Set(model.version),
+            recipient: Set(recipient.email),
+            subject: Set(subject),
+            message: Set(message),
+            application_path: Set(path.clone()),
+            confirmation_deadline: Set(model.confirmation_deadline),
+            ..Default::default()
+        })
+        .exec_without_returning(db)
+        .await?;
     }
     Ok(())
 }

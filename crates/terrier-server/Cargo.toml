@@ -25,8 +25,8 @@ leash = { git = "https://git.cmu.dev/ScottyLabs/leash", branch = "main", version
 lettre = { version = "0.11.25", default-features = false, features = [
   "builder",
   "smtp-transport",
-  "tokio1-rustls-tls",
-  "ring",
+  "tokio1-rustls",
+  "aws-lc-rs",
   "webpki-roots",
 ] }
 lopdf = { version = "0.47.0", default-features = false }

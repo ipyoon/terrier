@@ -4,6 +4,8 @@ pub mod prelude;
 
 pub mod application;
 pub mod audit_event;
+pub mod decision_email_outbox;
+pub mod decision_email_settings;
 pub mod evaluation;
 pub mod event;
 pub mod event_check_in;

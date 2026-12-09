@@ -7,43 +7,121 @@ pub struct Migration;
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         manager
-            .get_connection()
-            .execute_unprepared(
-                "CREATE TABLE decision_email_settings (
-                hackathon_id uuid PRIMARY KEY REFERENCES hackathon(id),
-                version integer NOT NULL,
-                settings jsonb NOT NULL
-            );
-            CREATE TABLE decision_email_outbox (
-                id uuid PRIMARY KEY,
-                application_id uuid NOT NULL REFERENCES application(id),
-                release_version integer NOT NULL,
-                recipient text NOT NULL,
-                subject text NOT NULL,
-                message text NOT NULL,
-                application_path text NOT NULL,
-                confirmation_deadline timestamptz,
-                status text NOT NULL DEFAULT 'queued'
-                    CHECK (status IN ('queued', 'sent', 'failed', 'superseded')),
-                attempts integer NOT NULL DEFAULT 0,
-                next_attempt_at timestamptz NOT NULL DEFAULT now(),
-                lease_id uuid,
-                UNIQUE (application_id, release_version)
-            );
-            CREATE INDEX decision_email_due ON decision_email_outbox (next_attempt_at)
-                WHERE status = 'queued';",
+            .create_table(
+                Table::create()
+                    .table(Settings::Table)
+                    .col(
+                        ColumnDef::new(Settings::HackathonId)
+                            .uuid()
+                            .not_null()
+                            .primary_key(),
+                    )
+                    .col(ColumnDef::new(Settings::Version).integer().not_null())
+                    .col(ColumnDef::new(Settings::Settings).json_binary().not_null())
+                    .foreign_key(
+                        ForeignKey::create()
+                            .from(Settings::Table, Settings::HackathonId)
+                            .to(Alias::new("hackathon"), Alias::new("id")),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .create_table(
+                Table::create()
+                    .table(Outbox::Table)
+                    .col(ColumnDef::new(Outbox::Id).uuid().not_null().primary_key())
+                    .col(ColumnDef::new(Outbox::ApplicationId).uuid().not_null())
+                    .col(ColumnDef::new(Outbox::ReleaseVersion).integer().not_null())
+                    .col(ColumnDef::new(Outbox::Recipient).text().not_null())
+                    .col(ColumnDef::new(Outbox::Subject).text().not_null())
+                    .col(ColumnDef::new(Outbox::Message).text().not_null())
+                    .col(ColumnDef::new(Outbox::ApplicationPath).text().not_null())
+                    .col(ColumnDef::new(Outbox::ConfirmationDeadline).timestamp_with_time_zone())
+                    .col(
+                        ColumnDef::new(Outbox::Status)
+                            .text()
+                            .not_null()
+                            .default("queued")
+                            .check(Expr::col(Outbox::Status).is_in([
+                                "queued",
+                                "sent",
+                                "failed",
+                                "superseded",
+                            ])),
+                    )
+                    .col(
+                        ColumnDef::new(Outbox::Attempts)
+                            .integer()
+                            .not_null()
+                            .default(0),
+                    )
+                    .col(
+                        ColumnDef::new(Outbox::NextAttemptAt)
+                            .timestamp_with_time_zone()
+                            .not_null()
+                            .default(Expr::current_timestamp()),
+                    )
+                    .col(ColumnDef::new(Outbox::LeaseId).uuid())
+                    .foreign_key(
+                        ForeignKey::create()
+                            .from(Outbox::Table, Outbox::ApplicationId)
+                            .to(Alias::new("application"), Alias::new("id")),
+                    )
+                    .index(
+                        Index::create()
+                            .unique()
+                            .col(Outbox::ApplicationId)
+                            .col(Outbox::ReleaseVersion),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .create_index(
+                Index::create()
+                    .name("decision_email_due")
+                    .table(Outbox::Table)
+                    .col(Outbox::NextAttemptAt)
+                    .and_where(Expr::col(Outbox::Status).eq("queued"))
+                    .to_owned(),
             )
             .await
-            .map(drop)
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         manager
-            .get_connection()
-            .execute_unprepared(
-                "DROP TABLE decision_email_outbox; DROP TABLE decision_email_settings;",
-            )
+            .drop_table(Table::drop().table(Outbox::Table).to_owned())
+            .await?;
+        manager
+            .drop_table(Table::drop().table(Settings::Table).to_owned())
             .await
-            .map(drop)
     }
+}
+
+#[derive(DeriveIden)]
+enum Settings {
+    #[sea_orm(iden = "decision_email_settings")]
+    Table,
+    HackathonId,
+    Version,
+    Settings,
+}
+
+#[derive(DeriveIden)]
+enum Outbox {
+    #[sea_orm(iden = "decision_email_outbox")]
+    Table,
+    Id,
+    ApplicationId,
+    ReleaseVersion,
+    Recipient,
+    Subject,
+    Message,
+    ApplicationPath,
+    ConfirmationDeadline,
+    Status,
+    Attempts,
+    NextAttemptAt,
+    LeaseId,
 }
