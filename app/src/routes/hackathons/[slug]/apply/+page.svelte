@@ -32,6 +32,9 @@
   let confirmWithdrawal = $state(false);
   let withdrawing = $state(false);
   let withdrawalError = $state<string | null>(null);
+  let responding = $state(false);
+  let confirmDecline = $state(false);
+  let attendanceError = $state<string | null>(null);
 
   const settings = $derived(editor?.hackathon.settings ?? signedOutSettings);
   const contactEmail = $derived(settings?.contact_email.trim());
@@ -78,11 +81,13 @@
       case "withdrawn":
         return { label: "Withdrawn", kind: "neutral" };
       case "accepted":
+        if (application?.attendance_status === "confirmed") return { label: "Attendance confirmed", kind: "success" };
+        if (application?.attendance_status === "declined") return { label: "Offer declined", kind: "neutral" };
         return { label: "Accepted", kind: "success" };
       case "waitlisted":
         return { label: "Waitlisted", kind: "" };
       case "rejected":
-        return { label: "Not accepted", kind: "neutral" };
+        return { label: "Rejected", kind: "rejected" };
       default:
         return { label: status, kind: "neutral" };
     }
@@ -259,6 +264,31 @@
     }
   }
 
+  async function respondToOffer(attending: boolean) {
+    if (!editor || !application || editor.signedOut || responding || signingOut) return;
+    responding = true;
+    attendanceError = null;
+
+    try {
+      const { data, error, response } = await api.POST("/api/hackathons/{slug}/applications/{user_id}/attendance", {
+        params: { path: { slug: editor.slug, user_id: editor.session.user.id } },
+        body: { attending, version: application.version },
+      });
+      if (data) {
+        editor.application = data;
+        confirmDecline = false;
+      } else {
+        attendanceError = error?.message ?? "Couldn't save your attendance response. Try again.";
+        if (response.status === 409) await editor.sync();
+        if (response.status === 401) editor.signOut();
+      }
+    } catch {
+      attendanceError = "Couldn't save your attendance response. Try again.";
+    } finally {
+      responding = false;
+    }
+  }
+
   async function viewApplication() {
     receipt = null;
     await tick();
@@ -316,7 +346,7 @@
     {@const hackathon = editor.hackathon}
 
     <div class="account-actions">
-      <button type="button" class="secondary" disabled={signingOut || withdrawing || submitting || uploadsInFlight > 0} onclick={signOut}>
+      <button type="button" class="secondary" disabled={signingOut || withdrawing || responding || submitting || uploadsInFlight > 0} onclick={signOut}>
         {signingOut ? "Signing out..." : "Sign out"}
       </button>
       {#if signOutError}<p role="alert">{signOutError}</p>{/if}
@@ -354,12 +384,30 @@
         {:else if application.status === "pending"}
           <p>Submitted {date(application.submitted_at)}.</p>
           {#if editor?.editable}<p>You can edit and resubmit before applications close.</p>{/if}
-        {:else if application.status === "accepted"}
-          {#if application.attendance_status === "pending"}
-            <p>Confirm your attendance by {date(application.confirmation_deadline)}.</p>
-          {:else if application.attendance_status}
-            <p>Attendance: {application.attendance_status}.</p>
+        {:else if application.status === "accepted" && application.attendance_status === "pending"}
+          {#if application.confirmation_deadline && Date.parse(application.confirmation_deadline) <= (editor?.now ?? Date.now())}
+            <p>The attendance confirmation deadline has passed.</p>
+          {:else if !editor?.signedOut}
+            <p>{application.confirmation_deadline
+              ? `Confirm your attendance by ${date(application.confirmation_deadline)}.`
+              : "Let us know if you'll attend."}</p>
+            <div class="attendance-actions">
+              {#if confirmDecline}
+                <button type="button" class="secondary" disabled={responding} onclick={() => (confirmDecline = false)}>Cancel</button>
+                <button type="button" class="danger" disabled={responding || signingOut} onclick={() => void respondToOffer(false)}>Confirm decline</button>
+              {:else}
+                <button type="button" disabled={responding || signingOut} onclick={() => void respondToOffer(true)}>Confirm attendance</button>
+                <button type="button" class="secondary" disabled={responding || signingOut} onclick={() => (confirmDecline = true)}>Decline offer</button>
+              {/if}
+            </div>
           {/if}
+          {#if attendanceError}<p role="alert">{attendanceError}</p>{/if}
+        {:else if application.attendance_status === "confirmed"}
+          <p>You confirmed your attendance.</p>
+        {:else if application.attendance_status === "declined"}
+          <p>You declined your offer.</p>
+        {:else if application.status === "accepted" && application.attendance_status}
+          <p>Attendance: {application.attendance_status}.</p>
         {/if}
         {#if status === "withdrawn"}
           <p>You withdrew this application.</p>
@@ -503,6 +551,11 @@
 </ApplicantPage>
 
 <style>
+  .pill.rejected {
+    background: color-mix(in srgb, var(--error) 12%, var(--surface));
+    color: color-mix(in srgb, var(--error) 75%, var(--text));
+  }
+
   .support-links {
     display: flex;
     flex-wrap: wrap;
@@ -541,6 +594,12 @@
     height: 0.1875rem;
     border-radius: 50%;
     background: var(--text-muted);
+  }
+
+  .attendance-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
   }
 
   .account-actions {

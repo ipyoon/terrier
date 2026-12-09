@@ -16,7 +16,9 @@ use utoipa::{OpenApi, ToSchema};
 use uuid::Uuid;
 
 use crate::{
-    applications::{applications_in, statement, submitted_form, with_applicant},
+    applications::{
+        applications_in, reviewer_status_filter, statement, submitted_form, with_applicant,
+    },
     audit::{Audit, Scope},
     auth::policy::{ApplicationAccess, Auth, ExportApplications},
     entities::{application, audit_event, sea_orm_active_enums as db_enum},
@@ -127,7 +129,7 @@ async fn export_applications(
                 .await?;
                 let mut query = applications_in(hackathon_id, ApplicationAccess::Manager);
                 if let Some(status) = status {
-                    query = query.filter(application::Column::Status.eq(status));
+                    query = query.filter(reviewer_status_filter(status));
                 }
                 let rows = with_applicant(query)
                     .order_by_asc(application::Column::SubmittedAt)
@@ -164,7 +166,8 @@ async fn export_applications(
             ApiError::Internal(anyhow::anyhow!("application {} has no user", model.id))
         })?;
         let status = model
-            .status
+            .preliminary_status
+            .or(model.status)
             .map(|status| status.to_value())
             .unwrap_or_default();
         let form = model

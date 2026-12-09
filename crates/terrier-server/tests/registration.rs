@@ -1115,6 +1115,20 @@ async fn decide(
     send(app, Some(session), Method::PATCH, &path, Some(body)).await
 }
 
+async fn release_targets(
+    app: &TestApp,
+    session: &TestSession,
+    slug: &str,
+) -> anyhow::Result<Vec<Value>> {
+    let (_, list) = get(
+        app,
+        Some(session),
+        &format!("/api/hackathons/{slug}/applications"),
+    )
+    .await?;
+    Ok(list["applications"].as_array().cloned().unwrap_or_default())
+}
+
 async fn release(
     app: &TestApp,
     session: &TestSession,
@@ -1122,8 +1136,27 @@ async fn release(
     applicants: &[Uuid],
 ) -> anyhow::Result<(StatusCode, Value)> {
     let path = format!("/api/hackathons/{slug}/applications/release");
-    let body = json!({"user_ids": applicants});
-    send(app, Some(session), Method::POST, &path, Some(body)).await
+    let targets = release_targets(app, session, slug).await?;
+    let applications = applicants
+        .iter()
+        .map(|id| {
+            let user_id = id.to_string();
+            let version = targets
+                .iter()
+                .find(|row| row["user_id"] == user_id)
+                .and_then(|row| row["version"].as_i64())
+                .unwrap_or(0);
+            json!({"user_id": user_id, "version": version})
+        })
+        .collect::<Vec<_>>();
+    send(
+        app,
+        Some(session),
+        Method::POST,
+        &path,
+        Some(json!({"applications": applications})),
+    )
+    .await
 }
 
 async fn release_all(
@@ -1132,7 +1165,26 @@ async fn release_all(
     slug: &str,
 ) -> anyhow::Result<(StatusCode, Value)> {
     let path = format!("/api/hackathons/{slug}/applications/release-all");
-    send(app, Some(session), Method::POST, &path, None).await
+    let applications = release_targets(app, session, slug)
+        .await?
+        .into_iter()
+        .filter(|row| {
+            row["published_status"].is_string()
+                && matches!(
+                    row["status"].as_str(),
+                    Some("accepted" | "rejected" | "waitlisted")
+                )
+        })
+        .map(|row| json!({"user_id": row["user_id"], "version": row["version"]}))
+        .collect::<Vec<_>>();
+    send(
+        app,
+        Some(session),
+        Method::POST,
+        &path,
+        Some(json!({"applications": applications})),
+    )
+    .await
 }
 
 async fn decide_all(
@@ -1236,8 +1288,11 @@ async fn managers_decide_and_explain_reversals() -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(rejected["attendance_status"], "pending");
+    assert_eq!(rejected["published_status"], "accepted");
+    let (_, published) = release(&app, &manager, "decide", &[hacker.user_id]).await?;
+    let rejected = &published["applications"][0];
     assert_eq!(rejected["attendance_status"], Value::Null);
-    assert_ne!(rejected["decision_released_at"], Value::Null);
     let recorded = scalar(
         &app,
         &format!(
@@ -1260,7 +1315,8 @@ async fn managers_decide_and_explain_reversals() -> anyhow::Result<()> {
     .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(reaccepted["status"], "accepted");
-    assert_eq!(reaccepted["attendance_status"], "pending");
+    assert_eq!(reaccepted["attendance_status"], Value::Null);
+    assert_eq!(reaccepted["published_status"], "rejected");
     app.close().await
 }
 
@@ -1480,8 +1536,8 @@ async fn managers_release_selected_or_all_decisions() -> anyhow::Result<()> {
     let unreleased = || {
         scalar(
             &app,
-            "SELECT count(*) AS value FROM application WHERE decision_released_at IS NULL
-                AND status IN ('accepted','waitlisted')",
+            "SELECT count(*) AS value FROM application
+                WHERE preliminary_status IN ('accepted','waitlisted')",
         )
     };
     for (session, applicants, expected) in [
@@ -1504,6 +1560,28 @@ async fn managers_release_selected_or_all_decisions() -> anyhow::Result<()> {
     let (status, _) = release_all(&app, &staff, "batch").await?;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(unreleased().await?, 3);
+
+    let snapshot = release_targets(&app, &manager, "batch").await?;
+    let first_row = snapshot
+        .iter()
+        .find(|row| row["user_id"] == first.user_id.to_string())
+        .unwrap();
+    for (action, version) in [
+        ("release", json!(0)),
+        ("release-all", first_row["version"].clone()),
+    ] {
+        let (status, body) = send(
+            &app,
+            Some(&manager),
+            Method::POST,
+            &format!("/api/hackathons/batch/applications/{action}"),
+            Some(json!({"applications": [{"user_id": first.user_id, "version": version}]})),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["code"], "stale_revision");
+        assert_eq!(unreleased().await?, 3);
+    }
 
     let (status, released) = release(&app, &manager, "batch", &[first.user_id]).await?;
     assert_eq!(status, StatusCode::OK);
@@ -1594,7 +1672,7 @@ async fn bulk_decisions_change_all_or_nothing() -> anyhow::Result<()> {
     );
     let decided = scalar(
         &app,
-        "SELECT count(*) AS value FROM application WHERE status <> 'pending'",
+        "SELECT count(*) AS value FROM application WHERE preliminary_status IS NOT NULL",
     )
     .await?;
     assert_eq!(decided, 0);
@@ -1636,8 +1714,17 @@ async fn bulk_decisions_change_all_or_nothing() -> anyhow::Result<()> {
     assert_eq!(status, StatusCode::OK);
     for application in rejected["applications"].as_array().into_iter().flatten() {
         assert_eq!(application["status"], "rejected");
+        assert_eq!(application["published_status"], "accepted");
+        assert_eq!(application["attendance_status"], "pending");
+    }
+    let (status, released) = release_all(&app, &manager, "bulk").await?;
+    assert_eq!(status, StatusCode::OK);
+    let released = released["applications"].as_array().unwrap();
+    assert_eq!(released.len(), 2);
+    for application in released {
+        assert_eq!(application["status"], "rejected");
         assert_eq!(application["attendance_status"], Value::Null);
-        assert_ne!(application["decision_released_at"], Value::Null);
+        assert_eq!(application["published_status"], Value::Null);
     }
     app.close().await
 }
@@ -1790,6 +1877,80 @@ async fn managers_export_submitted_applications_as_csv() -> anyhow::Result<()> {
     ] {
         let (status, _) = export(&app, session, "export", body.clone()).await?;
         assert_eq!(status, expected, "{body}");
+    }
+    app.close().await
+}
+
+#[tokio::test]
+async fn waitlisted_applicant_sees_acceptance_only_after_release_and_can_confirm()
+-> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let manager = app.login("manager").await?;
+    let applicant = app.login("applicant").await?;
+    let id = hackathon(&app, "offer", "1 day").await?;
+    organizer(&app, id, manager.user_id, "'application_management'").await?;
+    let path = format!("/api/hackathons/offer/applications/{}", applicant.user_id);
+    let endpoint = format!("{path}/attendance");
+
+    let version = submitted(&app, &applicant, "offer").await?;
+    let (status, _) = decide(
+        &app,
+        &manager,
+        "offer",
+        applicant.user_id,
+        json!({"status":"waitlisted","version":version}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, released) = release(&app, &manager, "offer", &[applicant.user_id]).await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, preliminary) = decide(
+        &app,
+        &manager,
+        "offer",
+        applicant.user_id,
+        json!({"status":"accepted","version":released["applications"][0]["version"]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(preliminary["status"], "accepted");
+    assert_eq!(preliminary["published_status"], "waitlisted");
+    let (_, own) = get(&app, Some(&applicant), &path).await?;
+    assert_eq!(own["status"], "waitlisted");
+    assert_eq!(own["published_status"], Value::Null);
+    let (status, _) = send(
+        &app,
+        Some(&applicant),
+        Method::POST,
+        &endpoint,
+        Some(json!({"attending":true,"version":own["version"]})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, _) = release_all(&app, &manager, "offer").await?;
+    assert_eq!(status, StatusCode::OK);
+    let (_, offer) = get(&app, Some(&applicant), &path).await?;
+    assert_eq!(offer["status"], "accepted");
+    assert_eq!(offer["attendance_status"], "pending");
+
+    for (actor, expected) in [
+        (&manager, StatusCode::FORBIDDEN),
+        (&applicant, StatusCode::OK),
+        (&applicant, StatusCode::OK),
+    ] {
+        let (status, response) = send(
+            &app,
+            Some(actor),
+            Method::POST,
+            &endpoint,
+            Some(json!({"attending":true,"version":offer["version"]})),
+        )
+        .await?;
+        assert_eq!(status, expected);
+        if expected == StatusCode::OK {
+            assert_eq!(response["attendance_status"], "confirmed");
+        }
     }
     app.close().await
 }

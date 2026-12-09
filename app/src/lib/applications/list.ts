@@ -11,16 +11,9 @@ export function updateApplications(applications: Application[], changed: Applica
   });
 }
 
-const decisions = new Set(["accepted", "waitlisted", "rejected"]);
-
-/** Whether the applicant can see the decision. */
-export function isReleased(application: Application) {
-  return typeof application.decision_released_at === "string";
-}
-
 /** A recorded decision the applicant can't see yet. */
 export function isPreliminary(application: Application) {
-  return decisions.has(application.status ?? "") && !isReleased(application);
+  return typeof application.published_status === "string";
 }
 
 /** Applications that can take a new decision: not withdrawn and not confirmed attendees. */
@@ -33,12 +26,14 @@ export function decidable(applications: Application[]) {
 
 /** Whether giving `status` to these applications changes a released acceptance or rejection. */
 export function needsReason(applications: Application[], status: string) {
-  return applications.some(
-    (application) =>
-      isReleased(application) &&
+  return applications.some((application) => {
+    const published = application.published_status ?? application.status;
+    return (
       application.status !== status &&
-      (application.status === "accepted" || application.status === "rejected"),
-  );
+      published !== status &&
+      (published === "accepted" || published === "rejected")
+    );
+  });
 }
 
 /** How many applications have each status, such as "2 accepted, 1 rejected". */

@@ -81,10 +81,8 @@
   let reason = $state("");
   let reasonError = $state<string | null>(null);
 
-  // Changing a released accept or reject needs a reason; preliminary decisions don't.
-  const reversing = $derived(
-    application?.decision_released_at != null && (application.status === "accepted" || application.status === "rejected"),
-  );
+  const published = $derived(application?.published_status ?? application?.status);
+  const reversing = $derived(published === "accepted" || published === "rejected");
   const locked = $derived(application?.attendance_status === "confirmed");
   const acceptClosed = $derived(
     confirmationDeadline != null && new Date(confirmationDeadline).getTime() <= Date.now(),
@@ -109,7 +107,7 @@
 
     reasonError = null;
 
-    if (reversing && !reason.trim()) {
+    if (reversing && status !== published && !reason.trim()) {
       reasonError = "Give a reason for changing this decision.";
 
       return;
@@ -131,7 +129,7 @@
         application = updated;
         notify?.(updated);
         reason = "";
-        showToast(data.decision_released_at != null ? done : `${done} Release it from the list to notify the applicant.`, "success");
+        showToast(data.published_status == null ? done : `${done} Release it from the list to notify the applicant.`, "success");
       } else if (response.status === 422) {
         reasonError = error?.fields?.reason ?? error?.fields?.status ?? "Check the decision and try again.";
       } else if (response.status === 409 && error?.code === "stale_revision") {
@@ -177,12 +175,13 @@
       <dt>Submitted</dt>
       <dd>{formatTime(application.submitted_at)}</dd>
     {/if}
+    {#if application.published_status != null}
+      <dt>Applicant sees</dt>
+      <dd class="status">{application.published_status === "pending" ? "Under review" : application.published_status}</dd>
+    {/if}
     {#if application.decision_released_at}
-      <dt>Released</dt>
+      <dt>Last released</dt>
       <dd>{formatTime(application.decision_released_at)}</dd>
-    {:else if application.status === "accepted" || application.status === "waitlisted" || application.status === "rejected"}
-      <dt>Released</dt>
-      <dd>Not yet. The applicant still sees "Under review".</dd>
     {/if}
     {#if application.confirmation_deadline}
       <dt>Confirm by</dt>
@@ -198,9 +197,7 @@
       {:else if application.status === "withdrawn"}
         <p role="status">This applicant withdrew their application, so it can't be decided.</p>
       {:else}
-        {#if application.decision_released_at}
-          <p class="hint">This decision is released, so the applicant sees a change right away.</p>
-        {/if}
+
         {#if reversing}
           <label for="reason">Reason for changing the decision</label>
           <textarea id="reason" bind:value={reason} maxlength="1000"></textarea>

@@ -31,6 +31,7 @@ pub struct Model {
     pub version: i32,
     #[sea_orm(column_type = "JsonBinary")]
     pub attachments: Json,
+    pub preliminary_status: Option<ApplicationStatus>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

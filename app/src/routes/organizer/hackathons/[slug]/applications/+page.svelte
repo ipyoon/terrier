@@ -2,7 +2,7 @@
   import { page } from "$app/state";
   import { api } from "$lib/api/client";
   import type { components } from "$lib/api/schema";
-  import { decidable, describeStatuses, isPreliminary, isReleased, needsReason, updateApplications } from "$lib/applications/list";
+  import { decidable, describeStatuses, isPreliminary, needsReason, updateApplications } from "$lib/applications/list";
   import { plainPrompt } from "$lib/forms/formatted-text";
   import {
     applyView,
@@ -298,10 +298,6 @@
   });
   const skipped = $derived(action?.kind === "release-all" ? 0 : selectedRows.length - targets.length);
   const reasonNeeded = $derived(action?.kind === "decide" && needsReason(targets, action.status));
-  const alreadyReleased = $derived(
-    action?.kind === "decide" ? targets.filter(isReleased).length : 0,
-  );
-
   const applicants = (count: number) => (count === 1 ? "1 applicant" : `${count} applicants`);
 
   function startBulk(next: BulkAction) {
@@ -345,9 +341,12 @@
           : current.kind === "release"
             ? await api.POST("/api/hackathons/{slug}/applications/release", {
                 params: path,
-                body: { user_ids: targets.map((application) => application.user_id) },
+                body: { applications: targets.map(({ user_id, version }) => ({ user_id, version })) },
               })
-            : await api.POST("/api/hackathons/{slug}/applications/release-all", { params: path });
+            : await api.POST("/api/hackathons/{slug}/applications/release-all", {
+                params: path,
+                body: { applications: targets.map(({ user_id, version }) => ({ user_id, version })) },
+              });
 
       if (data) {
         applications = updateApplications(applications ?? [], data.applications);
@@ -643,7 +642,7 @@
             <td class="status">{application.status}</td>
             <td>
               {#if isPreliminary(application)}
-                <span class="preliminary">Not released</span>
+                <span class="preliminary">Not released{application.decision_released_at ? ` (was ${application.published_status})` : ""}</span>
               {:else if application.decision_released_at}
                 Released
               {/if}
@@ -675,15 +674,8 @@
   {#if action?.kind === "decide"}
     <h2 id="bulk-title">Mark {applicants(targets.length)} as {action.status}?</h2>
     <p>
-      This is a preliminary decision. Applicants keep seeing "Under review" until you release it, and accepted
-      applicants' confirmation deadlines start then.
+      Applicants keep seeing their current status until you release the new decision.
     </p>
-    {#if alreadyReleased > 0}
-      <p>
-        {applicants(alreadyReleased)} already {alreadyReleased === 1 ? "has" : "have"} a released decision and will
-        see this change right away.
-      </p>
-    {/if}
     {#if skipped > 0}
       <p>{applicants(skipped)} withdrew or confirmed attendance and will be skipped.</p>
     {/if}

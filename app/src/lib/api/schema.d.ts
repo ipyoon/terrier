@@ -199,6 +199,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/hackathons/{slug}/applications/{user_id}/attendance": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations["respond_to_offer"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/hackathons/{slug}/applications/{user_id}/files": {
     parameters: {
       query?: never;
@@ -409,9 +425,11 @@ export interface components {
       /** @description Uploaded files. Application managers see only files used by a submitted revision. */
       files: components["schemas"]["FileInfo"][];
       id: string;
+      /** @description The applicant-visible status when the response includes a preliminary decision. */
+      published_status?: string | null;
       /**
        * @description `pending`, `accepted`, `rejected`, `waitlisted` or `withdrawn`; `null` while still a draft.
-       *     Applicants see `pending` until their decision is released.
+       *     Reviewers see a preliminary decision when one exists. Applicants see the published status.
        */
       status?: string | null;
       submitted_at?: string | null;
@@ -435,6 +453,11 @@ export interface components {
     ApplicationList: {
       applications: components["schemas"]["Application"][];
       can_manage: boolean;
+    };
+    AttendanceResponse: {
+      attending: boolean;
+      /** Format: int32 */
+      version: number;
     };
     AuthStatus: {
       csrf_token?: string | null;
@@ -617,8 +640,8 @@ export interface components {
     };
     /** @description Applicants whose decisions should be released. */
     ReleaseDecisions: {
-      /** @description Applicants' Terrier user UUIDs. Each must have a decision; released ones are left as they are. */
-      user_ids: string[];
+      /** @description Applications and versions shown in the release confirmation. */
+      applications: components["schemas"]["DecisionTarget"][];
     };
     /** @description An applicant's draft save or submission. */
     SaveApplication: {
@@ -1361,7 +1384,11 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody?: never;
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ReleaseDecisions"];
+      };
+    };
     responses: {
       200: {
         headers: {
@@ -1552,6 +1579,80 @@ export interface operations {
         };
       };
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  respond_to_offer: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        slug: string;
+        user_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AttendanceResponse"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Application"];
+        };
+      };
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      409: {
         headers: {
           [name: string]: unknown;
         };

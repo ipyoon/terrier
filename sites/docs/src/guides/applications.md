@@ -10,7 +10,7 @@ Applicants open `/hackathons/<slug>/apply/`, for example `/hackathons/tartanhack
 - saves answers automatically shortly after each change, showing "Saving...", "All changes saved", or "Not saved" with a **Try again** button; answers stay on the page when a save fails
 - uploads a file as soon as it is chosen, after checking it against the question's accepted types and size, and shows the attached file's name as a download link
 - ends with a review step that lists every section with an **Edit** button, and submits from there with **Submit application**, or **Submit changes** once submitted. If some answers need attention, the page opens the first section with a problem, marks each such section in the list, and shows each problem beside its question until that answer changes
-- shows the status: not started, draft, under review, accepted (with the attendance confirmation deadline), waitlisted or not accepted. A decision appears only after organizers [release it](#release-decisions); until then the application stays under review
+- shows the status: not started, draft, under review, accepted (with the attendance confirmation deadline), waitlisted or not accepted. A decision appears only after organizers [release it](#release-decisions). Applicants keep seeing the last released decision while a change is preliminary
 - becomes read-only once a decision is released or the deadline passes, showing every section with the submitted answers that reviewers see
 
 When the page reloads saved answers, it also reloads the form and deadline, so questions or deadlines that organizers changed meanwhile appear without losing typed answers.
@@ -90,7 +90,7 @@ The server checks the file's contents, not its name, against the accepted types,
 | Application manager or admin | Submitted applications; never drafts |
 | Other organizers | Accepted applications with confirmed attendance only |
 
-An application outside your view returns 404. `status` is `null` for a draft. The applicant sees `pending` until their decision is released; managers see the recorded decision. `decision_released_at` is when the decision was shown to the applicant, or `null` while it is preliminary. `applicant` holds the applicant's account `email`, `display_name`, `given_name` and `family_name`, kept in sync with their sign-in. `files` lists uploads you may download, with `submitted` set once a submitted revision uses the file. Timestamps are RFC 3339 strings.
+An application outside your view returns 404. `status` is `null` for a draft. Applicants see the published status. Managers see the preliminary status when there is one and receive the applicant-visible status in `published_status`. `decision_released_at` is the time of the most recent release, or `null` before the first release. `applicant` holds the applicant's account `email`, `display_name`, `given_name` and `family_name`, kept in sync with their sign-in. `files` lists uploads you may download, with `submitted` set once a submitted revision uses the file. Timestamps are RFC 3339 strings.
 
 ## List applications
 
@@ -110,7 +110,7 @@ The organizer applications page loads every submitted application and sorts and 
 
 Organizers open `/organizer/hackathons/<slug>/applications/`. Decision and export controls are available to application managers and hackathon admins. The **Decision** column shows **Not released** for a preliminary decision the applicant can't see yet, and **Released** once they can. To act on several applicants at once, tick their rows, or the box in the header to select every visible row, then:
 
-- **Accept**, **Waitlist** or **Reject** records a preliminary decision for the selected applicants. Withdrawn applicants and confirmed attendees are skipped. Selected applicants whose decision is already released see the change immediately, and changing a released acceptance or rejection asks for a reason.
+- **Accept**, **Waitlist** or **Reject** records a preliminary decision for the selected applicants. Withdrawn applicants and confirmed attendees are skipped. Applicants keep seeing their current status. Changing a released acceptance or rejection asks for a reason.
 - **Release selected** shows the selected applicants their preliminary decisions.
 - **Release all** shows every applicant with a preliminary decision their decision, including applicants hidden by the current filters.
 
@@ -128,8 +128,8 @@ const { data, error, response } = await api.PATCH("/api/hackathons/{slug}/applic
 ```
 
 - `status` is `accepted`, `waitlisted` or `rejected`. Applications can't be returned to `pending`.
-- A new decision is preliminary: the applicant keeps seeing `pending` until you [release it](#release-decisions), and `attendance_status` and `confirmation_deadline` stay `null`. You can change a preliminary decision freely.
-- Changing a released decision shows the change to the applicant immediately. `reason` is required to change a released acceptance or rejection, and is stored with the decision and in the audit log. Accepting this way starts the confirmation deadline, and waitlisting or rejecting clears it.
+- Recording a decision leaves the published status and attendance unchanged until you [release it](#release-decisions). Recording a decision that matches the published status clears the preliminary change.
+- A reason is required when proposing a change to a published acceptance or rejection. The reason is stored with the decision and in the audit log.
 - `version` is the application version you decided from. If the application changed since, the request fails with 409 `stale_revision`; reload it and decide again.
 - An applicant who confirmed attendance can't have their decision changed (409).
 - A withdrawn application can't be decided (409).
@@ -156,8 +156,8 @@ Each application follows the rules above, and `reason` applies to all of them. T
 
 Releasing shows applicants their preliminary decisions. Accepted applicants get `attendance_status` `pending` and a `confirmation_deadline` from the hackathon's [confirmation deadline setting](hackathon-setup.md#confirmation-deadline), counted from the release when it is a number of days. Each release is recorded in the audit log.
 
-- `POST /api/hackathons/{slug}/applications/release` with `{"user_ids": ["..."]}` releases those applicants. Each must have a decision; applicants whose decision is already released are left as they are.
-- `POST /api/hackathons/{slug}/applications/release-all` releases every preliminary decision in the hackathon.
+- `POST /api/hackathons/{slug}/applications/release` with `{"applications": [{"user_id": "...", "version": 4}]}` releases those confirmed versions. Each must have a recorded decision. Applicants with only a published decision are left as they are.
+- `POST /api/hackathons/{slug}/applications/release-all` takes the same body and releases only if it matches every preliminary decision in the hackathon.
 
 Both return the applications they released, in `applications`.
 
@@ -165,8 +165,13 @@ Both return the applications they released, in `applications`.
 | -- | -- |
 | 200 | The released applications; empty when there was nothing to release |
 | 403 | You aren't an application manager or admin here |
-| 409 `conflict` | A selected applicant has no decision, or the fixed confirmation deadline has passed and an acceptance would be released. Nothing is released. |
-| 422 | `fields.user_ids`: list each applicant once, and at least one |
+| 409 `stale_revision` | An application or the set of preliminary decisions changed. Reload and review the batch again. |
+| 409 `conflict` | The fixed confirmation deadline has passed and an acceptance would be released. Nothing is released. |
+| 422 | `fields.applications`: list each applicant once, and at least one |
+
+## Respond to an acceptance
+
+After release, the applicant can confirm or decline from the application page. The page uses `POST /api/hackathons/{slug}/applications/{user_id}/attendance` with `{"attending": true, "version": 5}` to confirm or `false` to decline. The response includes the updated application. The server checks the stored offer deadline and rejects changes to a confirmed response.
 
 ## Export applications
 

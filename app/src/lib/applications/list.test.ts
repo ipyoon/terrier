@@ -17,6 +17,8 @@ const application = (id: string, status: string, released = false) => ({
   data: {},
   files: [],
   version: 1,
+  published_status:
+    !released && ["accepted", "rejected", "waitlisted"].includes(status) ? "pending" : null,
   decision_released_at: released ? "2026-12-08T00:00:00Z" : null,
 });
 const showOnly = (applications: Parameters<typeof applyView>[0], status: string) =>
@@ -58,6 +60,10 @@ void test("only unreleased decisions are preliminary", () => {
   assert.equal(isPreliminary(application("a", "accepted")), true);
   assert.equal(isPreliminary(application("a", "waitlisted")), true);
   assert.equal(isPreliminary(application("a", "accepted", true)), false);
+  assert.equal(
+    isPreliminary({ ...application("a", "accepted", true), published_status: "waitlisted" }),
+    true,
+  );
   assert.equal(isPreliminary(application("a", "pending")), false);
   assert.equal(isPreliminary(application("a", "withdrawn")), false);
 });

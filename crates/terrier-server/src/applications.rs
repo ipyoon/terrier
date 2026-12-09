@@ -51,6 +51,7 @@ use crate::{
     read_application,
     save_application,
     withdraw_application,
+    respond_to_offer,
     decide_application,
     decide_applications,
     release_decisions,
@@ -82,6 +83,10 @@ pub fn routes() -> Router<AppState> {
             post(withdraw_application),
         )
         .route(
+            "/hackathons/{slug}/applications/{user_id}/attendance",
+            post(respond_to_offer),
+        )
+        .route(
             "/hackathons/{slug}/applications/{user_id}/status",
             patch(decide_application),
         )
@@ -93,8 +98,10 @@ struct Application {
     user_id: String,
     applicant: ApplicantIdentity,
     /// `pending`, `accepted`, `rejected`, `waitlisted` or `withdrawn`; `null` while still a draft.
-    /// Applicants see `pending` until their decision is released.
+    /// Reviewers see a preliminary decision when one exists. Applicants see the published status.
     status: Option<String>,
+    /// The applicant-visible status when the response includes a preliminary decision.
+    published_status: Option<String>,
     /// The latest submitted revision, keyed by question `id`. Empty until the first submission.
     #[schema(value_type = BTreeMap<String, Answer>)]
     data: Value,
@@ -143,17 +150,19 @@ impl Application {
         applicant: &user::Model,
         access: ApplicationAccess,
     ) -> Result<Self, ApiError> {
-        let status = if access == ApplicationAccess::Owner && appears_pending(&model) {
-            Some(db_enum::ApplicationStatus::Pending)
-        } else {
-            model.status.clone()
-        };
+        let preliminary = (access == ApplicationAccess::Manager)
+            .then_some(model.preliminary_status.as_ref())
+            .flatten();
+        let status = preliminary.or(model.status.as_ref());
         Ok(Self {
             files: visible_files(&model, access)?,
             id: model.id.to_string(),
             user_id: model.user_id.to_string(),
             applicant: applicant.into(),
-            status: status.map(|status| status.to_value()),
+            status: status.map(ActiveEnum::to_value),
+            published_status: preliminary
+                .and(model.status.as_ref())
+                .map(ActiveEnum::to_value),
             data: model.data,
             draft_data: (access == ApplicationAccess::Owner).then_some(model.draft_data),
             submitted_at: model.submitted_at.map(|at| at.to_rfc3339()),
@@ -220,6 +229,16 @@ pub(crate) fn applications_in(
     }
 }
 
+pub(crate) fn reviewer_status_filter(status: db_enum::ApplicationStatus) -> sea_orm::Condition {
+    sea_orm::Condition::any()
+        .add(application::Column::PreliminaryStatus.eq(status.clone()))
+        .add(
+            sea_orm::Condition::all()
+                .add(application::Column::PreliminaryStatus.is_null())
+                .add(application::Column::Status.eq(status)),
+        )
+}
+
 pub(crate) fn with_applicant(
     query: Select<application::Entity>,
 ) -> SelectTwo<application::Entity, user::Entity> {
@@ -248,7 +267,11 @@ async fn list_applications(
     if let Some(status) = filter.status {
         let status = db_enum::ApplicationStatus::try_from_value(&status)
             .map_err(|_error| ApiError::BadRequest("Unknown application status.".into()))?;
-        query = query.filter(application::Column::Status.eq(status));
+        query = if access == ApplicationAccess::Manager {
+            query.filter(reviewer_status_filter(status))
+        } else {
+            query.filter(application::Column::Status.eq(status))
+        };
     }
     let applications = query
         .order_by_asc(application::Column::SubmittedAt)
@@ -503,6 +526,91 @@ async fn withdraw_application(
 
         let mut change = application::ActiveModel::from(current);
         change.status = Set(Some(db_enum::ApplicationStatus::Withdrawn));
+        change.preliminary_status = Set(None);
+        Ok(change.update(db).await?)
+    })
+    .await?;
+    Ok(Json(Application::view(
+        saved,
+        user.user(),
+        ApplicationAccess::Owner,
+    )?))
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct AttendanceResponse {
+    attending: bool,
+    version: i32,
+}
+
+#[utoipa::path(post, path = "/api/hackathons/{slug}/applications/{user_id}/attendance", tag = "applications",
+    params(("slug" = String, Path), ("user_id" = String, Path)),
+    request_body = AttendanceResponse,
+    responses(
+        (status = 200, body = Application),
+        (status = 400, body = crate::error::ErrorResponse),
+        (status = 401, body = crate::error::ErrorResponse),
+        (status = 403, body = crate::error::ErrorResponse),
+        (status = 404, body = crate::error::ErrorResponse),
+        (status = 409, body = crate::error::ErrorResponse),
+        (status = 500, body = crate::error::ErrorResponse)
+    ))]
+async fn respond_to_offer(
+    auth: Auth<OwnApplication>,
+    user: CurrentUser,
+    audit: Audit,
+    input: Result<Json<AttendanceResponse>, JsonRejection>,
+) -> Result<Json<Application>, ApiError> {
+    use db_enum::{ApplicationStatus, AttendanceStatus};
+
+    let Json(input) =
+        input.map_err(|_error| ApiError::BadRequest("Invalid JSON request.".into()))?;
+    let applicant = auth.data;
+    let status = if input.attending {
+        AttendanceStatus::Confirmed
+    } else {
+        AttendanceStatus::Declined
+    };
+    let saved = audited!(audit, Scope::Hackathon(applicant.hackathon_id), |db| {
+        let current = applications_in(applicant.hackathon_id, ApplicationAccess::Owner)
+            .filter(application::Column::UserId.eq(applicant.user_id))
+            .lock_exclusive()
+            .one(db)
+            .await?
+            .ok_or(ApiError::NotFound)?;
+        if current.status != Some(ApplicationStatus::Accepted) {
+            return Err(ApiError::Conflict(
+                "You do not have an offer to respond to.".into(),
+            ));
+        }
+        if current.attendance_status.as_ref() == Some(&status) {
+            return Ok(current);
+        }
+        if current.version != input.version {
+            return Err(ApiError::Stale(
+                "Your application changed. Reload before responding.".into(),
+            ));
+        }
+        if current.attendance_status != Some(AttendanceStatus::Pending) {
+            return Err(ApiError::Conflict(
+                "This offer already has a response or is closed.".into(),
+            ));
+        }
+        let rules = confirmation_rules(db, applicant.hackathon_id).await?;
+        if current
+            .confirmation_deadline
+            .is_some_and(|deadline| deadline <= rules.now)
+        {
+            return Err(ApiError::Conflict(
+                "The attendance confirmation deadline has passed.".into(),
+            ));
+        }
+        let mut change = application::ActiveModel::from(current);
+        change.attendance_status = Set(Some(status));
+        if input.attending {
+            change.preliminary_status = Set(None);
+        }
         Ok(change.update(db).await?)
     })
     .await?;
@@ -645,6 +753,7 @@ async fn write_application(
         let referenced = referenced_files(&file_fields, &attachments, &submitted)?;
         mark_submitted(&mut attachments, &referenced);
         change.status = Set(Some(db_enum::ApplicationStatus::Pending));
+        change.preliminary_status = Set(None);
         change.data = Set(submitted);
         change.submitted_at = Set(Some(now));
         change.attachments = Set(serde_json::to_value(&attachments)
@@ -666,11 +775,7 @@ fn is_decision(status: &db_enum::ApplicationStatus) -> bool {
 
 /// Whether the applicant sees a submitted application as under review, including while its decision is preliminary.
 fn appears_pending(current: &application::Model) -> bool {
-    match &current.status {
-        Some(db_enum::ApplicationStatus::Pending) => true,
-        Some(status) => is_decision(status) && current.decision_released_at.is_none(),
-        None => false,
-    }
+    current.status == Some(db_enum::ApplicationStatus::Pending)
 }
 
 /// Rejects changes to deactivated applications and to applications with a released decision.
@@ -920,8 +1025,8 @@ async fn decide_applications(
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct ReleaseDecisions {
-    /// Applicants' Terrier user UUIDs. Each must have a decision; released ones are left as they are.
-    user_ids: Vec<String>,
+    /// Applications and versions shown in the release confirmation.
+    applications: Vec<DecisionTarget>,
 }
 
 #[utoipa::path(post, path = "/api/hackathons/{slug}/applications/release", tag = "applications",
@@ -942,27 +1047,14 @@ async fn release_decisions(
     audit: Audit,
     input: Result<Json<ReleaseDecisions>, JsonRejection>,
 ) -> Result<Json<ApplicationList>, ApiError> {
-    let Json(input) =
-        input.map_err(|_error| ApiError::BadRequest("Invalid JSON request.".into()))?;
-    let user_ids = input
-        .user_ids
-        .iter()
-        .map(|id| parse_user_id(id))
-        .collect::<Result<Vec<_>, _>>()?;
-    ensure_distinct(&user_ids, "user_ids")?;
-    let hackathon_id = auth.data.hackathon_id;
-    let list = audited!(audit, Scope::Hackathon(hackathon_id), |db| {
-        let released = release(db, hackathon_id, Some(&user_ids)).await?;
-        list_views(db, released, ApplicationAccess::Manager).await
-    })
-    .await?;
-    Ok(Json(list))
+    release_confirmed(auth, audit, input, false).await
 }
 
 #[utoipa::path(post, path = "/api/hackathons/{slug}/applications/release-all", tag = "applications",
     description = "Shows every applicant with a preliminary decision their decision and starts the \
         confirmation deadline for acceptances. Returns the applications released by this request.",
     params(("slug" = String, Path, description = "Hackathon slug")),
+    request_body = ReleaseDecisions,
     responses((status = 200, body = ApplicationList),
         (status = 400, body = crate::error::ErrorResponse),
         (status = 401, body = crate::error::ErrorResponse),
@@ -973,10 +1065,32 @@ async fn release_decisions(
 async fn release_all_decisions(
     auth: Auth<ManageApplications>,
     audit: Audit,
+    input: Result<Json<ReleaseDecisions>, JsonRejection>,
 ) -> Result<Json<ApplicationList>, ApiError> {
+    release_confirmed(auth, audit, input, true).await
+}
+
+async fn release_confirmed(
+    auth: Auth<ManageApplications>,
+    audit: Audit,
+    input: Result<Json<ReleaseDecisions>, JsonRejection>,
+    all: bool,
+) -> Result<Json<ApplicationList>, ApiError> {
+    let Json(input) =
+        input.map_err(|_error| ApiError::BadRequest("Invalid JSON request.".into()))?;
+    let targets = input
+        .applications
+        .iter()
+        .map(|target| Ok((parse_user_id(&target.user_id)?, target.version)))
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    let ids: Vec<_> = targets.iter().map(|(id, _)| *id).collect();
+    if !all || !ids.is_empty() {
+        ensure_distinct(&ids, "applications")?;
+    }
+    let versions: HashMap<_, _> = targets.into_iter().collect();
     let hackathon_id = auth.data.hackathon_id;
-    let list = audited!(audit, Scope::Hackathon(hackathon_id), |db| {
-        let released = release(db, hackathon_id, None).await?;
+    let list = audited!(audit, Scope::HackathonExclusive(hackathon_id), |db| {
+        let released = release(db, hackathon_id, &versions, all).await?;
         list_views(db, released, ApplicationAccess::Manager).await
     })
     .await?;
@@ -1064,6 +1178,8 @@ fn show_decision(
         change.attendance_status = Set(None);
         change.confirmation_deadline = Set(None);
     }
+    change.status = Set(Some(status.clone()));
+    change.preliminary_status = Set(None);
     change.decision_released_at = Set(Some(rules.now));
     Ok(())
 }
@@ -1094,11 +1210,15 @@ async fn decide(
             "This applicant withdrew their application, so it can't be decided.".into(),
         ));
     }
-    if current.status.as_ref() == Some(&status) {
+    if current
+        .preliminary_status
+        .as_ref()
+        .or(current.status.as_ref())
+        == Some(&status)
+    {
         return Ok(current);
     }
-    let released = current.decision_released_at.is_some();
-    if released
+    if current.status.as_ref() != Some(&status)
         && matches!(
             current.status,
             Some(ApplicationStatus::Accepted | ApplicationStatus::Rejected)
@@ -1118,11 +1238,7 @@ async fn decide(
 
     let rules = confirmation_rules(db, decider.hackathon_id).await?;
     let mut change = application::ActiveModel::from(current.clone());
-    // Correcting a released decision must not leave the applicant with an outdated one.
-    if released {
-        show_decision(&mut change, &status, &rules)?;
-    }
-    change.status = Set(Some(status));
+    change.preliminary_status = Set((current.status.as_ref() != Some(&status)).then_some(status));
     change.decided_by = Set(Some(decider.decider_id));
     change.decided_at = Set(Some(rules.now));
     change.decision_reason = Set(reason);
@@ -1130,32 +1246,31 @@ async fn decide(
     Ok(change.update(db).await?)
 }
 
-/// Releases the preliminary decisions of `user_ids`, or of every applicant when it is `None`.
+/// Releases the confirmed versions after checking the batch under the hackathon lock.
 async fn release(
     db: &DatabaseTransaction,
     hackathon_id: Uuid,
-    user_ids: Option<&[Uuid]>,
+    versions: &HashMap<Uuid, i32>,
+    all: bool,
 ) -> Result<Vec<application::Model>, ApiError> {
-    let decided = applications_in(hackathon_id, ApplicationAccess::Manager).filter(
-        application::Column::Status.is_in([
-            db_enum::ApplicationStatus::Accepted,
-            db_enum::ApplicationStatus::Rejected,
-            db_enum::ApplicationStatus::Waitlisted,
-        ]),
-    );
-    let current = match user_ids {
-        Some(user_ids) => {
-            decided.filter(application::Column::UserId.is_in(user_ids.iter().copied()))
-        }
-        None => decided.filter(application::Column::DecisionReleasedAt.is_null()),
-    }
-    .order_by_asc(application::Column::Id)
-    .lock_exclusive()
-    .all(db)
-    .await?;
-    if user_ids.is_some_and(|user_ids| user_ids.len() != current.len()) {
-        return Err(ApiError::Conflict(
-            "Some selected applicants have no decision to release. Reload the list and record their decisions first."
+    let applications = applications_in(hackathon_id, ApplicationAccess::Manager);
+    let query = if all {
+        applications.filter(application::Column::PreliminaryStatus.is_not_null())
+    } else {
+        applications.filter(application::Column::UserId.is_in(versions.keys().copied()))
+    };
+    let current = query
+        .order_by_asc(application::Column::Id)
+        .lock_exclusive()
+        .all(db)
+        .await?;
+    if current.len() != versions.len()
+        || current
+            .iter()
+            .any(|model| versions.get(&model.user_id) != Some(&model.version))
+    {
+        return Err(ApiError::Stale(
+            "The decisions changed after you opened the confirmation. Reload and review them before releasing."
                 .into(),
         ));
     }
@@ -1163,13 +1278,19 @@ async fn release(
     let rules = confirmation_rules(db, hackathon_id).await?;
     let mut released = Vec::new();
     for model in current {
-        let Some(status) = model
-            .status
-            .clone()
-            .filter(|_| model.decision_released_at.is_none())
-        else {
-            continue;
+        let Some(status) = model.preliminary_status.clone() else {
+            if model.decision_released_at.is_some() {
+                continue;
+            }
+            return Err(ApiError::Stale(
+                "An applicant no longer has a decision to release.".into(),
+            ));
         };
+        if model.attendance_status == Some(db_enum::AttendanceStatus::Confirmed) {
+            return Err(ApiError::Conflict(
+                "An applicant confirmed attendance before this change was released.".into(),
+            ));
+        }
         let mut change = application::ActiveModel::from(model);
         show_decision(&mut change, &status, &rules)?;
         released.push(change.update(db).await?);
@@ -1190,7 +1311,12 @@ mod tests {
             id: Uuid::new_v4(),
             user_id: Uuid::new_v4(),
             hackathon_id: Uuid::new_v4(),
-            status: Some(status),
+            status: Some(if !released && is_decision(&status) {
+                db_enum::ApplicationStatus::Pending
+            } else {
+                status.clone()
+            }),
+            preliminary_status: (!released && is_decision(&status)).then_some(status),
             data: Value::Object(Map::new()),
             draft_data: Value::Object(Map::new()),
             submitted_audit_id: None,

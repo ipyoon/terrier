@@ -642,7 +642,7 @@ async fn decision_release_migration_marks_existing_decisions_released() -> anyho
     use terrier_server::audit::Scope;
     let database = TestDatabase::new().await?;
     let db = &database.state.db;
-    Migrator::up(db, Some(u32::try_from(Migrator::migrations().len() - 1)?)).await?;
+    Migrator::up(db, Some(u32::try_from(Migrator::migrations().len() - 2)?)).await?;
     let f = DomainFixture::new(db).await?;
     mutate(db, Scope::Hackathon(f.hackathon), format!(
         "INSERT INTO application(id,user_id,hackathon_id,status,data,submitted_at,decided_at,attendance_status)
@@ -682,5 +682,29 @@ async fn decision_release_migration_marks_existing_decisions_released() -> anyho
         .is_err(),
         "attendance was allowed before release"
     );
+    database.close().await
+}
+
+#[tokio::test]
+async fn preliminary_decision_migration_preserves_released_status() -> anyhow::Result<()> {
+    use terrier_server::audit::Scope;
+    let database = TestDatabase::new().await?;
+    let db = &database.state.db;
+    Migrator::up(db, Some(u32::try_from(Migrator::migrations().len() - 1)?)).await?;
+    let fixture = DomainFixture::new(db).await?;
+    mutate(db, Scope::Hackathon(fixture.hackathon), format!(
+        "INSERT INTO application(id,user_id,hackathon_id,status,data,submitted_at,decision_released_at)
+         VALUES(gen_random_uuid(),'{0}','{2}','accepted','{{}}',now(),NULL),
+               (gen_random_uuid(),'{1}','{2}','waitlisted','{{}}',now(),now())",
+        fixture.users[0], fixture.users[1], fixture.hackathon
+    )).await.map_err(|error| anyhow::anyhow!("{error:?}"))?;
+    Migrator::up(db, None).await?;
+    let correct = scalar(db, &format!(
+        "SELECT count(*) AS value FROM application WHERE
+          (user_id='{0}' AND status='pending' AND preliminary_status='accepted' AND decision_released_at IS NULL)
+          OR (user_id='{1}' AND status='waitlisted' AND preliminary_status IS NULL AND decision_released_at IS NOT NULL)",
+        fixture.users[0], fixture.users[1]
+    )).await?;
+    ensure!(correct == 2);
     database.close().await
 }
