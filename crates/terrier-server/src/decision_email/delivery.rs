@@ -19,7 +19,7 @@ use crate::entities::decision_email_outbox as outbox;
 enum Transport {
     Capture(PathBuf),
     Smtp {
-        client: AsyncSmtpTransport<Tokio1Executor>,
+        client: Box<AsyncSmtpTransport<Tokio1Executor>>,
         sender: Mailbox,
         reply_to: Mailbox,
     },
@@ -80,7 +80,7 @@ impl DecisionEmailDelivery {
                 .timeout(Some(Duration::from_secs(20)))
                 .build();
             Transport::Smtp {
-                client,
+                client: Box::new(client),
                 sender: required("EMAIL_FROM")?
                     .parse()
                     .context("invalid EMAIL_FROM")?,

@@ -17,7 +17,11 @@ impl MigrationTrait for Migration {
                             .primary_key(),
                     )
                     .col(ColumnDef::new(Settings::Version).integer().not_null())
-                    .col(ColumnDef::new(Settings::Settings).json_binary().not_null())
+                    .col(
+                        ColumnDef::new(Settings::TemplateData)
+                            .json_binary()
+                            .not_null(),
+                    )
                     .foreign_key(
                         ForeignKey::create()
                             .from(Settings::Table, Settings::HackathonId)
@@ -105,7 +109,8 @@ enum Settings {
     Table,
     HackathonId,
     Version,
-    Settings,
+    #[sea_orm(iden = "settings")]
+    TemplateData,
 }
 
 #[derive(DeriveIden)]
