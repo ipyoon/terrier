@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { api } from "$lib/api/client";
   import type { components } from "$lib/api/schema";
 
@@ -21,6 +21,8 @@
   let error = $state("");
   let saved = $state("");
   let errors = $state<Record<string, string>>({});
+  const hackathonToken = "{hackathon}";
+  let messageInput = $state<HTMLTextAreaElement>();
   let template = $derived(configuration?.settings[outcome]);
   let now = $state(Date.now());
   const fixedDeadline = $derived(confirmationDeadline ? Date.parse(confirmationDeadline) : null);
@@ -68,6 +70,20 @@
 
   function edited() {
     saved = "";
+  }
+
+  async function insertHackathonName() {
+    const input = messageInput;
+    if (!template || !input) return;
+    const { selectionStart, selectionEnd } = input;
+    const value = template.message.slice(0, selectionStart) + hackathonToken + template.message.slice(selectionEnd);
+    if (value.length > input.maxLength) return;
+    template.message = value;
+    edited();
+    await tick();
+    input.focus();
+    const cursor = selectionStart + hackathonToken.length;
+    input.setSelectionRange(cursor, cursor);
   }
 
   async function save(event: SubmitEvent) {
@@ -127,9 +143,14 @@
           <input id="decision-email-subject" bind:value={template.subject} oninput={edited} required maxlength="200" />
           {#if errors[`${outcome}.subject`]}<p role="alert">{errors[`${outcome}.subject`]}</p>{/if}
           <label for="decision-email-message">Message</label>
-          <textarea id="decision-email-message" bind:value={template.message} oninput={edited} required rows="6" maxlength="10000"></textarea>
+          <textarea id="decision-email-message" bind:this={messageInput} bind:value={template.message} oninput={edited} required rows="6" maxlength="10000"></textarea>
           {#if errors[`${outcome}.message`]}<p role="alert">{errors[`${outcome}.message`]}</p>{/if}
-          <p class="hint">Use <code>{'{hackathon}'}</code> to insert the hackathon name.</p>
+          <div class="placeholder-picker">
+            <button class="placeholder-key" type="button" onclick={insertHackathonName}
+              aria-label="Insert hackathon name placeholder" title="Insert hackathon name">
+              <kbd>{hackathonToken}</kbd>
+            </button>
+          </div>
         </div>
         <div class="preview" aria-label="Email preview">
           <h3>Preview</h3>
@@ -235,6 +256,29 @@
   .message p {
     margin: 0;
     white-space: pre-wrap;
+  }
+
+  .placeholder-picker {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    font-size: 0.875rem;
+    color: var(--text-muted, #595959);
+  }
+
+  .placeholder-key {
+    padding: 0.125rem 0.5rem;
+    border: 1px solid var(--line, #d5d5d5);
+    border-bottom-width: 2px;
+    border-radius: 0.375rem;
+    background: var(--surface, white);
+    color: var(--accent, #2048dc);
+    font-size: inherit;
+  }
+
+  .placeholder-key:hover {
+    border-color: currentColor;
   }
 
   .hint {
