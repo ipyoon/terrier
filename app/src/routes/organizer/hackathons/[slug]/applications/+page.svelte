@@ -69,6 +69,7 @@
   let eventName = $state<string | null>(null);
   let emailDialog = $state<HTMLDialogElement>();
   let emailOpen = $state(false);
+  let search = $state("");
   let questions = $state<Question[]>([]);
   let questionsError = $state<string | null>(null);
   let confirmationDeadline = $state<string | null>(null);
@@ -84,6 +85,7 @@
     const initialLoad = load(current);
     chosen = [];
     questions = [];
+    search = "";
     eventName = null;
     emailDialog?.close();
     questionsError = null;
@@ -139,7 +141,14 @@
   const columns = $derived(
     view.columns.flatMap((id) => questions.filter((question) => question.id === id)),
   );
-  const visible = $derived(applications ? applyView(applications, questions, view) : []);
+  const searchQuery = $derived(search.trim().toLowerCase());
+  const visible = $derived.by(() => {
+    const matching = (applications ?? []).filter(({ applicant }) =>
+      applicant.display_name.toLowerCase().includes(searchQuery) ||
+      applicant.email.toLowerCase().includes(searchQuery),
+    );
+    return applyView(matching, questions, view);
+  });
   const fieldFiltered = $derived(Object.values(view.filters).some(isFilterActive));
 
   let statusFilter: HTMLButtonElement | undefined = $state();
@@ -212,6 +221,7 @@
   }
 
   function clearFilters() {
+    search = "";
     view.statuses = null;
     view.decisions = null;
     view.filters = {};
@@ -236,7 +246,7 @@
   // The CSV can limit rows to one status but can't apply the table's other filters.
   const exportStatus = $derived(view.statuses?.length === 1 ? view.statuses[0] : null);
   const exportMatchesTable = $derived(
-    !fieldFiltered && view.decisions === null && (view.statuses === null || exportStatus !== null),
+    searchQuery === "" && !fieldFiltered && view.decisions === null && (view.statuses === null || exportStatus !== null),
   );
 
   async function exportCsv() {
@@ -439,7 +449,7 @@
     <p>
       Includes name, email and status{exportStatus ? ` for ${exportStatus} applications` : ""}.
       {#if !exportMatchesTable}
-        The CSV can only filter by one status, so it leaves out the table's other filters.
+        The CSV can only filter by one status. Search and column filters don't apply.
       {/if}
       Add answers:
     </p>
@@ -510,12 +520,14 @@
 {:else if applications.length === 0}
   <p role="status">No submitted applications yet.</p>
 {:else}
-  <p class="summary">
+  <div class="summary">
+    <input class="application-search" type="search" bind:value={search}
+      aria-label="Search applicants by name or email" placeholder="Search name or email" />
     <span role="status">Showing {visible.length} of {applications.length} applications.</span>
-    {#if view.statuses !== null || view.decisions !== null || fieldFiltered}
+    {#if view.statuses !== null || view.decisions !== null || fieldFiltered || searchQuery !== ""}
       <button type="button" class="secondary" onclick={clearFilters}>Clear filters</button>
     {/if}
-  </p>
+  </div>
 
   <div class="table">
     <table>
@@ -897,7 +909,12 @@
     margin: 0;
   }
 
+  .application-search {
+    width: min(100%, 18rem);
+  }
+
   .summary {
+    margin-block: 1rem;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
