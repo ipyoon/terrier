@@ -1,5 +1,10 @@
-import { answerValues, choiceValues, displayAnswer } from "./table-answers.ts";
-export { choiceValues, displayAnswer } from "./table-answers.ts";
+import {
+  answerValues,
+  choiceValues,
+  displayAnswer,
+  displayApplicationAnswer,
+} from "./table-answers.ts";
+export { choiceValues, displayAnswer, displayApplicationAnswer } from "./table-answers.ts";
 import { isPreliminary } from "./list.ts";
 import type { components } from "../api/schema.d.ts";
 
@@ -133,7 +138,7 @@ function sortValue(application: Application, column: SortColumn, questions: Map<
   const answer = application.data[id];
   if (question.type === "checkbox") return answer === true ? 1 : 0;
   if (filterKind(question.type) === "range") return answerNumber(answer);
-  return displayAnswer(question, answer, application.submitted_choice_labels?.[id]) || null;
+  return displayApplicationAnswer(question, application) || null;
 }
 
 function compare(

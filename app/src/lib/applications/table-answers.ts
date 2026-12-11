@@ -42,17 +42,30 @@ export function displayAnswer(
   question: Question,
   answer: Answer | undefined,
   submittedLabels?: Record<string, string>,
+  inlineAnswers?: Record<string, string>,
 ) {
   if (question.type === "checkbox") return answer === true ? "Yes" : "No";
   if (answer === undefined || answer === null || typeof answer === "boolean") {
     return "";
   }
 
-  if (submittedLabels || question.options) {
+  if (inlineAnswers || submittedLabels || question.options) {
     const labels = new Map((question.options ?? []).map((option) => [option.id, option.label]));
     const ids = Array.isArray(answer) ? answer : [String(answer)];
-    return ids.map((id) => submittedLabels?.[id] ?? labels.get(id) ?? id).join(", ");
+    return ids
+      .map((id) => inlineAnswers?.[id] ?? submittedLabels?.[id] ?? labels.get(id) ?? id)
+      .join(", ");
   }
 
   return Array.isArray(answer) ? answer.join(", ") : String(answer);
+}
+
+export function displayApplicationAnswer(question: Question, application: Application) {
+  const id = question.id;
+  return displayAnswer(
+    question,
+    application.data[id],
+    application.submitted_choice_labels?.[id],
+    application.submitted_inline_answers?.[id],
+  );
 }

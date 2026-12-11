@@ -545,10 +545,13 @@ async fn reviewer_gets_the_submitted_form_after_edits() -> anyhow::Result<()> {
 
     let original = json!({"sections": [{"title": "Application", "rows": [[
         {"id": "school", "label": "School", "type": "single_choice", "required": true,
-         "options": [{"id": "cmu", "label": "Carnegie Mellon University"}]}
+         "options": [{"id": "other", "label": "Other College/University"}]}
+    ], [
+        {"id": "other_school", "label": "College/University", "type": "text", "required": true,
+         "show_when": {"field_id": "school", "value": "other", "inline": true}}
     ]]}]});
     set_form(&app, id, original.clone()).await?;
-    let answers = json!({"school": "cmu"});
+    let answers = json!({"school": "other", "other_school": "Example University"});
     let (status, draft) = put(&app, &hacker, &path, json!({"data": answers})).await?;
     assert_eq!(status, StatusCode::OK, "{draft}");
     let (status, detail) = get(&app, Some(&hacker), &path).await?;
@@ -579,7 +582,11 @@ async fn reviewer_gets_the_submitted_form_after_edits() -> anyhow::Result<()> {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         list["applications"][0]["submitted_choice_labels"],
-        json!({"school": {"cmu": "Carnegie Mellon University"}})
+        json!({"school": {"other": "Other College/University"}})
+    );
+    assert_eq!(
+        list["applications"][0]["submitted_inline_answers"],
+        json!({"school": {"other": "Example University"}})
     );
     assert!(detail.get("draft_data").is_none());
 

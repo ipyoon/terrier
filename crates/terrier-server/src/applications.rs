@@ -41,7 +41,7 @@ use crate::{
         Attachment, FileFields, FileInfo, mark_submitted, parse_file_fields, referenced_files,
         visible_files,
     },
-    forms::{Answer, Form},
+    forms::{Answer, FieldType, Form, VisibilityValue},
     state::AppState,
 };
 
@@ -122,6 +122,9 @@ struct Application {
     /// Labels for selected options from the submitted form, keyed by question and option ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     submitted_choice_labels: Option<BTreeMap<String, BTreeMap<String, String>>>,
+    /// Typed inline answers for selected options, keyed by question and option ID.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    submitted_inline_answers: Option<BTreeMap<String, BTreeMap<String, String>>>,
 }
 
 /// The applicant's account, kept in sync with their sign-in
@@ -171,6 +174,7 @@ impl Application {
             decision_released_at: model.decision_released_at.map(|at| at.to_rfc3339()),
             version: model.version,
             submitted_choice_labels: None,
+            submitted_inline_answers: None,
         })
     }
 }
@@ -329,6 +333,10 @@ async fn list_views(
                 let snapshot = snapshots.get(&audit_id).cloned().flatten();
                 let form = submitted_form(audit_id, snapshot)?;
                 let labels = submitted_choice_labels(&form, &view.data);
+                let inline = submitted_inline_answers(&form, &view.data, &labels);
+                if !inline.is_empty() {
+                    view.submitted_inline_answers = Some(inline);
+                }
                 if !labels.is_empty() {
                     view.submitted_choice_labels = Some(labels);
                 }
@@ -365,6 +373,57 @@ fn submitted_choice_labels(
             (!labels.is_empty()).then(|| (field.id.clone(), labels))
         })
         .collect()
+}
+
+fn submitted_inline_answers(
+    form: &Form,
+    data: &Value,
+    labels: &BTreeMap<String, BTreeMap<String, String>>,
+) -> BTreeMap<String, BTreeMap<String, String>> {
+    let mut answers: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for section in &form.sections {
+        let mut pairs = BTreeMap::new();
+        for field in section.rows.iter().flatten() {
+            let Some(rule) = &field.show_when else {
+                continue;
+            };
+            let VisibilityValue::Answer(option) = &rule.value else {
+                continue;
+            };
+            if field.kind != FieldType::Text || rule.inline != Some(true) {
+                continue;
+            }
+            if !section
+                .rows
+                .iter()
+                .flatten()
+                .any(|source| source.id == rule.field_id)
+                || !labels
+                    .get(&rule.field_id)
+                    .is_some_and(|choices| choices.contains_key(option))
+            {
+                continue;
+            }
+            let value = data
+                .get(&field.id)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            pairs
+                .entry((&rule.field_id, option))
+                .and_modify(|answer| *answer = None)
+                .or_insert(value);
+        }
+        for ((field, option), value) in pairs {
+            if let Some(value) = value {
+                answers
+                    .entry(field.clone())
+                    .or_default()
+                    .insert(option.clone(), value.into());
+            }
+        }
+    }
+    answers
 }
 
 fn missing_applicant(user_id: Uuid) -> ApiError {

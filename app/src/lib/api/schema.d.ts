@@ -455,6 +455,12 @@ export interface components {
           [key: string]: string;
         };
       } | null;
+      /** @description Typed inline answers for selected options, keyed by question and option ID. */
+      submitted_inline_answers?: {
+        [key: string]: {
+          [key: string]: string;
+        };
+      } | null;
       user_id: string;
       /**
        * Format: int32

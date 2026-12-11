@@ -7,7 +7,7 @@
   import {
     applyView,
     choiceValues,
-    displayAnswer,
+    displayApplicationAnswer,
     decisionState,
     decisionStates,
     emptyView,
@@ -717,7 +717,7 @@
             </td>
             <td>{application.submitted_at ? formatTime(application.submitted_at) : ""}</td>
             {#each columns as question (question.id)}
-              <td class="answer">{displayAnswer(question, application.data[question.id], application.submitted_choice_labels?.[question.id])}</td>
+              <td class="answer">{displayApplicationAnswer(question, application)}</td>
             {/each}
             <td></td>
           </tr>
