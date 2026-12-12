@@ -236,7 +236,7 @@
     if (!button) return;
 
     const rect = button.getBoundingClientRect();
-    menu.style.top = `${rect.bottom + 4}px`;
+    menu.style.top = `${Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - menu.offsetHeight - 8))}px`;
     menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 8))}px`;
   }
 
@@ -405,7 +405,7 @@
 
 {#snippet sortButton(column: SortColumn, label: string)}
   <button type="button" class="sort" class:sorted={view.sort?.column === column} onclick={() => sortBy(column)}>
-    {label}
+    <span>{label}</span>
     <svg class="arrow" class:desc={view.sort?.column === column && view.sort.direction === "desc"} viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
       <path d="M8 3l5 6H3z" fill="currentColor" />
     </svg>
@@ -527,9 +527,30 @@
     {#if view.statuses !== null || view.decisions !== null || fieldFiltered || searchQuery !== ""}
       <button type="button" class="secondary" onclick={clearFilters}>Clear filters</button>
     {/if}
+    <button type="button" class="secondary" popovertarget="add-column-menu">Answer columns</button>
+    <div id="add-column-menu" class="menu" popover="auto" ontoggle={place}>
+      {#if questions.length === 0}
+        <p>No form questions to add.</p>
+      {:else}
+        <fieldset>
+          <legend>Answer columns</legend>
+          {#each questions as question (question.id)}
+            <label class="check">
+              <input
+                type="checkbox"
+                checked={view.columns.includes(question.id)}
+                onchange={() => toggleColumn(question)}
+              />
+              {plainPrompt(question.label)}
+            </label>
+          {/each}
+        </fieldset>
+      {/if}
+    </div>
   </div>
 
-  <div class="table">
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex (Allow keyboard scrolling of the table.) -->
+  <div class="table" class:selectable={canManage} tabindex="0" role="region" aria-label="Applicants table">
     <table>
       <thead>
         <tr>
@@ -545,7 +566,7 @@
               />
             </th>
           {/if}
-          <th scope="col" aria-sort={ariaSort("name")}>{@render sortButton("name", "Name")}</th>
+          <th scope="col" class="name" aria-sort={ariaSort("name")}>{@render sortButton("name", "Name")}</th>
           <th scope="col" aria-sort={ariaSort("email")}>{@render sortButton("email", "Email")}</th>
           <th scope="col" aria-sort={ariaSort("status")}>
             <div class="heading">
@@ -609,7 +630,7 @@
             {@const kind = filterKind(question.type)}
             {@const menu = `column-menu-${index}`}
             {@const label = plainPrompt(question.label)}
-            <th scope="col" aria-sort={ariaSort(`field:${question.id}`)}>
+            <th scope="col" class="answer" aria-sort={ariaSort(`field:${question.id}`)}>
               <div class="heading">
                 {@render sortButton(`field:${question.id}`, label)}
                 {@render menuButton(menu, label, filter !== undefined && isFilterActive(filter))}
@@ -668,36 +689,6 @@
               </div>
             </th>
           {/each}
-          <th scope="col" class="add">
-            <button
-              type="button"
-              class="icon"
-              popovertarget="add-column-menu"
-              aria-label="Add or remove answer columns"
-              title="Add or remove answer columns"
-            >
-              +
-            </button>
-            <div id="add-column-menu" class="menu" popover="auto" ontoggle={place}>
-              {#if questions.length === 0}
-                <p>No form questions to add.</p>
-              {:else}
-                <fieldset>
-                  <legend>Answer columns</legend>
-                  {#each questions as question (question.id)}
-                    <label class="check">
-                      <input
-                        type="checkbox"
-                        checked={view.columns.includes(question.id)}
-                        onchange={() => toggleColumn(question)}
-                      />
-                      {plainPrompt(question.label)}
-                    </label>
-                  {/each}
-                </fieldset>
-              {/if}
-            </div>
-          </th>
         </tr>
       </thead>
       <tbody>
@@ -713,7 +704,7 @@
                 />
               </td>
             {/if}
-            <td>
+            <td class="name">
               <a href="{application.user_id}/" onclick={(event) => openReview(event, application.user_id)}>
                 {application.applicant.display_name}
               </a>
@@ -731,11 +722,10 @@
             {#each columns as question (question.id)}
               <td class="answer">{displayApplicationAnswer(question, application)}</td>
             {/each}
-            <td></td>
           </tr>
         {:else}
           <tr>
-            <td colspan={(canManage ? 7 : 6) + columns.length}>No applications match these filters.</td>
+            <td colspan={(canManage ? 6 : 5) + columns.length}>No applications match these filters.</td>
           </tr>
         {/each}
       </tbody>
@@ -939,19 +929,29 @@
   }
 
   .table {
-    overflow-x: auto;
+    --select-width: 2.75rem;
+    --name-offset: 0rem;
+    max-height: clamp(16rem, 54dvh, 42rem);
+    overflow: auto;
+    scroll-padding-top: 7rem;
+    scroll-padding-left: calc(var(--name-offset) + 10rem);
     border-radius: var(--radius-lg);
     background: var(--card);
   }
 
+  .table.selectable {
+    --name-offset: var(--select-width);
+  }
+
   table {
     width: 100%;
-    border-collapse: collapse;
+    border-collapse: separate;
+    border-spacing: 0;
   }
 
   th,
   td {
-    padding: 0.75rem 1rem;
+    padding: 0.5rem 0.75rem;
     border-bottom: 1px solid var(--border);
     text-align: left;
   }
@@ -961,6 +961,10 @@
   }
 
   th {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    background: var(--card);
     color: var(--text-muted);
     font-weight: 600;
     white-space: nowrap;
@@ -971,11 +975,16 @@
   }
 
   tbody tr {
-    position: relative;
+    --row-background: var(--card);
   }
 
-  tbody tr:hover {
-    background: var(--border);
+  tbody tr:hover,
+  tbody tr.checked {
+    --row-background: var(--border);
+  }
+
+  td {
+    background: var(--row-background);
   }
 
   td a {
@@ -983,17 +992,23 @@
     font-weight: 600;
   }
 
-  /* Keep the checkbox and email above the row's link. */
-  td a::after {
-    content: "";
-    position: absolute;
-    inset: 0;
+  .select,
+  .name {
+    position: sticky;
+    z-index: 1;
   }
 
-  .email,
-  .select input {
-    position: relative;
-    z-index: 1;
+  th.select,
+  th.name {
+    z-index: 4;
+  }
+
+  .name {
+    left: var(--name-offset);
+    min-width: 8rem;
+    max-width: 12rem;
+    overflow-wrap: anywhere;
+    border-right: 1px solid var(--border);
   }
 
   .answer {
@@ -1002,18 +1017,38 @@
     overflow-wrap: anywhere;
   }
 
+  th.answer {
+    min-width: 15rem;
+    white-space: normal;
+  }
+
+  .answer .sort {
+    min-width: 0;
+    text-align: left;
+  }
+
+  .answer .sort span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .heading .icon,
+  .sort .arrow {
+    flex-shrink: 0;
+  }
+
   .select {
-    width: 1px;
+    left: 0;
+    width: var(--select-width);
+    min-width: var(--select-width);
+    padding-inline: 0;
+    text-align: center;
   }
 
   .select input {
     width: auto;
     min-height: 0;
     margin: 0;
-  }
-
-  tbody tr.checked {
-    background: var(--border);
   }
 
   .preliminary {
@@ -1081,21 +1116,13 @@
     color: var(--accent);
   }
 
-  .add {
-    width: 1%;
-  }
-
-  .add .icon {
-    font-size: 1.25rem;
-  }
-
   .menu {
     position: fixed;
     inset: auto;
     width: max-content;
     min-width: 12rem;
-    max-width: 20rem;
-    max-height: 60vh;
+    max-width: min(20rem, calc(100vw - 3rem));
+    max-height: 60dvh;
     margin: 0;
     padding: 1rem;
     overflow: auto;
@@ -1127,6 +1154,7 @@
   }
 
   .menu label {
+    overflow-wrap: anywhere;
     margin-top: 0;
   }
 
