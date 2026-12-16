@@ -151,6 +151,9 @@
     list-style: none;
     margin: 0 0 .5rem;
   }
+  .entry {
+    align-items: flex-start;
+  }
   li {
     display: flex;
     align-items: center;
@@ -160,14 +163,11 @@
     border-radius: 1rem;
   }
   .location-field {
-    position: relative;
     flex: 1;
     min-width: 0;
   }
   .suggestions {
-    position: absolute;
-    z-index: 2;
-    inset: calc(100% + 0.25rem) 0 auto;
+    margin-top: 0.25rem;
     max-height: 14rem;
     overflow-y: auto;
     background: var(--surface);
