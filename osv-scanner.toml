@@ -5,7 +5,7 @@ reason = "The advisory affects private-key RSA decryption. OpenID Connect uses R
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0543"
-ignoreUntil = 2026-12-15
+ignoreUntil = 2026-12-22
 reason = "RustSec marks Chrono unmaintained and lists no patched release. Terrier uses SeaORM's Chrono timestamp types. Track migration to a maintained timestamp library: https://rustsec.org/advisories/RUSTSEC-2026-0543.html"
 
 [[IgnoredVulns]]
