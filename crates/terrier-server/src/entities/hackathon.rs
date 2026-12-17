@@ -45,6 +45,7 @@ pub struct Model {
     pub allow_application_edits: bool,
     #[sea_orm(column_type = "Text")]
     pub time_zone: String,
+    pub lock_application_edits_on_decision: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

@@ -481,8 +481,8 @@ async fn upload_file(
             .one(db)
             .await?
             .ok_or_else(no_application)?;
-        ensure_editable(&current)?;
         let rules = open_hackathon(db, hackathon_id).await?;
+        ensure_editable(&current, rules.lock_application_edits_on_decision)?;
         ensure_submission_edits_allowed(&current, rules.allow_application_edits)?;
         ensure_upload_room(&current)?;
         storage

@@ -77,6 +77,9 @@ struct Settings {
     /// Whether applicants can edit a submitted application while it is under review.
     /// Omit to retain the current setting on update. Defaults to true on create.
     allow_application_edits: Option<bool>,
+    /// Whether recording a decision locks edits before it is released.
+    /// Omit to retain the current setting on update. Defaults to false on create.
+    lock_application_edits_on_decision: Option<bool>,
     /// IANA time zone for the event. Omit to retain the current setting on update.
     /// Defaults to America/New_York on create.
     time_zone: Option<String>,
@@ -204,6 +207,9 @@ impl Settings {
             && self
                 .allow_application_edits
                 .is_none_or(|allowed| allowed == current.allow_application_edits)
+            && self
+                .lock_application_edits_on_decision
+                .is_none_or(|lock| lock == current.lock_application_edits_on_decision)
     }
 
     fn apply(self, model: &mut hackathon::ActiveModel) -> Result<(), ApiError> {
@@ -222,6 +228,9 @@ impl Settings {
         model.confirmation_window_days = Set(self.confirmation_window_days);
         if let Some(allowed) = self.allow_application_edits {
             model.allow_application_edits = Set(allowed);
+        }
+        if let Some(lock) = self.lock_application_edits_on_decision {
+            model.lock_application_edits_on_decision = Set(lock);
         }
         if let Some(zone) = self.time_zone {
             model.time_zone = Set(zone);
@@ -280,6 +289,7 @@ impl TryFrom<hackathon::Model> for Hackathon {
                 confirmation_deadline: model.confirmation_deadline,
                 confirmation_window_days: model.confirmation_window_days,
                 allow_application_edits: Some(model.allow_application_edits),
+                lock_application_edits_on_decision: Some(model.lock_application_edits_on_decision),
                 time_zone: Some(model.time_zone),
             },
         })

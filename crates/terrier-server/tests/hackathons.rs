@@ -110,6 +110,10 @@ async fn admin_can_create_configure_and_deactivate_a_hackathon() -> anyhow::Resu
     assert_eq!(response.status(), StatusCode::OK);
     let public: Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
     assert_eq!(public["settings"]["name"], "Test Hackathon");
+    assert_eq!(
+        public["settings"]["lock_application_edits_on_decision"],
+        false
+    );
     assert_eq!(public["settings"]["bug_report_url"], Value::Null);
     assert_eq!(
         public["settings"]["file_fields"],
@@ -117,6 +121,7 @@ async fn admin_can_create_configure_and_deactivate_a_hackathon() -> anyhow::Resu
     );
     let version = &public["version"];
     settings["name"] = json!("Updated Hackathon");
+    settings["lock_application_edits_on_decision"] = json!(true);
     settings["file_fields"] = json!({"resume": {"types": ["text/plain"]}});
     let invalid = json!({"version": version, "settings": settings});
     let response = app
@@ -156,6 +161,10 @@ async fn admin_can_create_configure_and_deactivate_a_hackathon() -> anyhow::Resu
             let saved: Value =
                 serde_json::from_slice(&to_bytes(response.into_body(), 4096).await?)?;
             assert_eq!(saved["settings"]["name"], "Updated Hackathon");
+            assert_eq!(
+                saved["settings"]["lock_application_edits_on_decision"],
+                true
+            );
             assert_eq!(
                 saved["settings"]["file_fields"],
                 json!({"portfolio": {"types": ["*/*"], "max_bytes": 5242880}})
@@ -420,6 +429,7 @@ async fn application_managers_can_edit_only_the_form() -> anyhow::Result<()> {
         ("confirmation_deadline", json!("2027-01-05T00:00:00Z")),
         ("confirmation_window_days", json!(7)),
         ("time_zone", json!("America/Los_Angeles")),
+        ("lock_application_edits_on_decision", json!(true)),
     ] {
         let mut also_deadline = form_only.clone();
         also_deadline[key] = value;

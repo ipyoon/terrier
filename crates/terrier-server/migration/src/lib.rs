@@ -15,6 +15,7 @@ mod m20261208_203500_preliminary_decisions;
 mod m20261209_000000_allow_application_edits;
 mod m20261209_010000_decision_email;
 mod m20261209_020000_hackathon_time_zone;
+mod m20261217_000000_lock_application_edits_on_decision;
 
 pub struct Migrator;
 
@@ -36,6 +37,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261209_000000_allow_application_edits::Migration),
             Box::new(m20261209_010000_decision_email::Migration),
             Box::new(m20261209_020000_hackathon_time_zone::Migration),
+            Box::new(m20261217_000000_lock_application_edits_on_decision::Migration),
         ]
     }
 }

@@ -19,6 +19,7 @@
     ...initial,
     time_zone: initial.time_zone ?? "America/New_York",
     allow_application_edits: initial.allow_application_edits ?? true,
+    lock_application_edits_on_decision: initial.lock_application_edits_on_decision ?? false,
     bug_report_url: initial.bug_report_url ?? "",
     application_deadline: toLocalInput(initial.application_deadline),
     team_formation_deadline: toLocalInput(initial.team_formation_deadline),
@@ -183,6 +184,12 @@
         Allow edits after submission
       </label>
       {#if errors.allow_application_edits}<p role="alert">{errors.allow_application_edits}</p>{/if}
+      {#if form.allow_application_edits}
+        <label class="edit-setting" for="lock_application_edits_on_decision">
+          <input id="lock_application_edits_on_decision" type="checkbox" bind:checked={form.lock_application_edits_on_decision} />
+          Lock edits when a decision is recorded
+        </label>
+      {/if}
     </div>
     <div class="field">
       <label for="team_formation_deadline">Teams lock</label>

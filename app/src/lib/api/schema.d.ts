@@ -438,6 +438,8 @@ export interface components {
       draft_data?: {
         [key: string]: components["schemas"]["Answer"];
       } | null;
+      /** @description Whether edits are locked while the application is still under review. Returned to the applicant on read when locked. */
+      edits_locked?: boolean | null;
       /** @description Uploaded files. Application managers see only files used by a submitted revision. */
       files: components["schemas"]["FileInfo"][];
       id: string;
@@ -733,6 +735,11 @@ export interface components {
         [key: string]: components["schemas"]["FileField"];
       };
       location: string;
+      /**
+       * @description Whether recording a decision locks edits before it is released.
+       *     Omit to retain the current setting on update. Defaults to false on create.
+       */
+      lock_application_edits_on_decision?: boolean | null;
       /** Format: int32 */
       max_participants: number;
       /** Format: int32 */

@@ -2015,6 +2015,64 @@ async fn edit_setting_locks_submitted_answers_but_allows_drafts_and_retries() ->
 }
 
 #[tokio::test]
+async fn decision_edit_lock_keeps_the_outcome_private() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let hacker = app.login("decision-lock-applicant").await?;
+    let manager = app.login("decision-lock-manager").await?;
+    let id = hackathon(&app, "decision-lock", "1 day").await?;
+    organizer(&app, id, manager.user_id, "'application_management'").await?;
+    fixture(
+        &app,
+        Scope::HackathonExclusive(id),
+        format!("UPDATE hackathon SET lock_application_edits_on_decision=true WHERE id='{id}'"),
+    )
+    .await?;
+    let path = format!(
+        "/api/hackathons/decision-lock/applications/{}",
+        hacker.user_id
+    );
+    let version = submitted(&app, &hacker, "decision-lock").await?;
+    let (status, edited) = put(
+        &app,
+        &hacker,
+        &path,
+        json!({"data":{"school":"Pitt"},"version":version,"submit":true}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    let (status, decision) = decide(
+        &app,
+        &manager,
+        "decision-lock",
+        hacker.user_id,
+        json!({"status":"rejected","version":edited["version"]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{decision}");
+    let (status, own) = get(&app, Some(&hacker), &path).await?;
+    assert_eq!(status, StatusCode::OK, "{own}");
+    assert_eq!(own["status"], "pending");
+    assert_eq!(own["edits_locked"], true);
+    assert!(own["published_status"].is_null());
+    assert!(own["decision_released_at"].is_null());
+
+    for submit in [false, true] {
+        let (status, body) = put(
+            &app,
+            &hacker,
+            &path,
+            json!({"data":{"school":"CMU"},"version":own["version"],"submit":submit}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    }
+    let (_, managed) = get(&app, Some(&manager), &path).await?;
+    assert_eq!(managed["status"], "rejected");
+    assert_eq!(managed["version"], decision["version"]);
+    app.close().await
+}
+
+#[tokio::test]
 async fn decision_email_snapshots_follow_releases() -> anyhow::Result<()> {
     let app = TestApp::new().await?;
     let manager = app.login("email-manager").await?;

@@ -415,6 +415,8 @@
           <p>This application has been decided and can no longer be edited.</p>
         {:else if status === "pending" && hackathon.settings.allow_application_edits === false}
           <p>This hackathon does not allow edits after submission.</p>
+        {:else if application?.edits_locked}
+          <p>This application can no longer be edited.</p>
         {:else if !editor?.editable}
           <p>The application deadline has passed.</p>
           {#if application?.status == null}

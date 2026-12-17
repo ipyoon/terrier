@@ -593,9 +593,10 @@ async fn malformed_and_signed_out_requests_are_rejected() -> anyhow::Result<()> 
 async fn decided_or_deactivated_applications_reject_uploads() -> anyhow::Result<()> {
     let app = TestApp::new().await?;
     let accepted = app.login("accepted").await?;
+    let preliminary = app.login("preliminary").await?;
     let deactivated = app.login("deactivated").await?;
     let id = hackathon(&app, "tartanhacks").await?;
-    for hacker in [&accepted, &deactivated] {
+    for hacker in [&accepted, &preliminary, &deactivated] {
         let application = format!(
             "/api/hackathons/tartanhacks/applications/{}",
             hacker.user_id
@@ -610,7 +611,17 @@ async fn decided_or_deactivated_applications_reject_uploads() -> anyhow::Result<
         .await?;
         assert_eq!(status, StatusCode::OK);
     }
+    fixture(
+        &app,
+        Scope::HackathonExclusive(id),
+        format!("UPDATE hackathon SET lock_application_edits_on_decision=true WHERE id='{id}'"),
+    )
+    .await?;
     for sql in [
+        format!(
+            "UPDATE application SET preliminary_status='waitlisted' WHERE user_id='{}'",
+            preliminary.user_id
+        ),
         format!(
             "UPDATE application SET status='accepted', decision_released_at=clock_timestamp() WHERE user_id='{}'",
             accepted.user_id
@@ -623,7 +634,7 @@ async fn decided_or_deactivated_applications_reject_uploads() -> anyhow::Result<
         fixture(&app, Scope::Hackathon(id), sql).await?;
     }
 
-    for hacker in [&accepted, &deactivated] {
+    for hacker in [&accepted, &preliminary, &deactivated] {
         let (status, body) = upload(
             &app,
             hacker,

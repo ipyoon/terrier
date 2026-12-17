@@ -109,6 +109,9 @@ struct Application {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<BTreeMap<String, Answer>>)]
     draft_data: Option<Value>,
+    /// Whether edits are locked while the application is still under review. Returned to the applicant on read when locked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edits_locked: Option<bool>,
     /// Changes with every update. Send it back with the next save.
     version: i32,
     submitted_at: Option<String>,
@@ -168,6 +171,7 @@ impl Application {
                 .map(ActiveEnum::to_value),
             data: model.data,
             draft_data: (access == ApplicationAccess::Owner).then_some(model.draft_data),
+            edits_locked: None,
             submitted_at: model.submitted_at.map(|at| at.to_rfc3339()),
             attendance_status: model.attendance_status.map(|status| status.to_value()),
             confirmation_deadline: model.confirmation_deadline.map(|at| at.to_rfc3339()),
@@ -466,8 +470,24 @@ async fn read_application(
         None
     };
 
+    let edits_locked = if target.access == ApplicationAccess::Owner
+        && appears_pending(&model)
+        && model.preliminary_status.is_some()
+    {
+        hackathon::Entity::find_by_id(target.hackathon_id)
+            .select_only()
+            .column(hackathon::Column::LockApplicationEditsOnDecision)
+            .into_tuple::<bool>()
+            .one(&state.db)
+            .await?
+            .ok_or(ApiError::NotFound)?
+    } else {
+        false
+    };
+    let mut application = Application::view(model, &applicant, target.access)?;
+    application.edits_locked = edits_locked.then_some(true);
     Ok(Json(ApplicationDetail {
-        application: Application::view(model, &applicant, target.access)?,
+        application,
         submitted_form_schema,
         can_manage: target.access == ApplicationAccess::Manager,
     }))
@@ -741,12 +761,13 @@ async fn write_application(
         form,
         now,
         allow_application_edits,
+        lock_application_edits_on_decision,
     } = open_hackathon(db, hackathon_id).await?;
     form.apply_identity(&mut answers, account);
 
     let submitted = submit.then(|| form.submission_answers(&answers));
     if let Some(current) = &existing {
-        ensure_editable(current)?;
+        ensure_editable(current, lock_application_edits_on_decision)?;
         // Repeating a save, such as a retry after a lost response, succeeds without a new revision.
         if !submitted
             .as_ref()
@@ -839,14 +860,18 @@ fn appears_pending(current: &application::Model) -> bool {
     current.status == Some(db_enum::ApplicationStatus::Pending)
 }
 
-/// Rejects changes to deactivated applications and to applications with a released decision.
-pub(crate) fn ensure_editable(current: &application::Model) -> Result<(), ApiError> {
+pub(crate) fn ensure_editable(
+    current: &application::Model,
+    lock_on_decision: bool,
+) -> Result<(), ApiError> {
     if !current.is_active {
         return Err(ApiError::Conflict(
             "This application was deactivated. Contact the organizers.".into(),
         ));
     }
-    if current.status.is_some() && !appears_pending(current) {
+    if (current.status.is_some() && !appears_pending(current))
+        || (lock_on_decision && current.preliminary_status.is_some())
+    {
         return Err(ApiError::Conflict(
             "This application can no longer be edited.".into(),
         ));
@@ -871,6 +896,7 @@ pub(crate) struct OpenHackathon {
     pub file_fields: FileFields,
     pub form: Form,
     pub allow_application_edits: bool,
+    pub lock_application_edits_on_decision: bool,
     /// The database time at which the deadline was checked.
     pub now: DateTimeWithTimeZone,
 }
@@ -880,6 +906,7 @@ struct StoredRules {
     now: DateTimeWithTimeZone,
     application_deadline: DateTimeWithTimeZone,
     allow_application_edits: bool,
+    lock_application_edits_on_decision: bool,
     file_fields: Value,
     application_schema: Value,
 }
@@ -894,6 +921,7 @@ pub(crate) async fn open_hackathon(
         .select_only()
         .column(hackathon::Column::ApplicationDeadline)
         .column(hackathon::Column::AllowApplicationEdits)
+        .column(hackathon::Column::LockApplicationEditsOnDecision)
         .column(hackathon::Column::FileFields)
         .column(hackathon::Column::ApplicationSchema)
         .expr_as(Expr::cust("statement_timestamp()"), "now")
@@ -922,6 +950,7 @@ pub(crate) async fn open_hackathon(
         form,
         now: stored.now,
         allow_application_edits: stored.allow_application_edits,
+        lock_application_edits_on_decision: stored.lock_application_edits_on_decision,
     })
 }
 
@@ -1432,11 +1461,31 @@ mod tests {
             let model = submitted(status.clone(), released)?;
             assert_eq!(appears_pending(&model), pending, "{status:?} {released}");
             assert_eq!(
-                ensure_editable(&model).is_ok(),
+                ensure_editable(&model, false).is_ok(),
                 pending,
                 "{status:?} {released}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn lock_on_decision_blocks_edits_before_release() -> anyhow::Result<()> {
+        use db_enum::ApplicationStatus::{Accepted, Pending, Rejected, Waitlisted};
+
+        for status in [Accepted, Rejected, Waitlisted] {
+            let model = submitted(status, false)?;
+            assert!(appears_pending(&model));
+            assert!(matches!(
+                ensure_editable(&model, true),
+                Err(ApiError::Conflict(_))
+            ));
+        }
+        let mut model = submitted(Pending, false)?;
+        assert!(ensure_editable(&model, true).is_ok());
+        model.status = None;
+        model.submitted_at = None;
+        assert!(ensure_editable(&model, true).is_ok());
         Ok(())
     }
 

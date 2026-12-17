@@ -108,6 +108,7 @@ async fn create_test_hackathon(app: &TestApp) -> anyhow::Result<Uuid> {
                 confirmation_window_days: Set(None),
                 time_zone: Set("America/New_York".into()),
                 allow_application_edits: Set(true),
+                lock_application_edits_on_decision: Set(false),
             }
             .insert(db)
             .await?;

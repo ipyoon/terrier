@@ -184,4 +184,4 @@ To move a question with a mouse, drag its six-dot grip. A horizontal line marks 
 
 Use **Add text** inside a section to give applicants instructions between questions. The text editor supports bold, italics, bulleted lists, and links. Question prompts support bold and italics. Use the grip to move the text to another row or section.
 
-Under **Deadlines**, turn off **Allow edits after submission** to lock submitted answers and attachments. Applicants can still edit drafts before their first submission, withdraw while under review, and respond to offers. New and existing hackathons allow edits by default.
+Under **Deadlines**, turn off **Allow edits after submission** to lock submitted answers and attachments. Applicants can still edit drafts before their first submission, withdraw while under review, and respond to offers. New and existing hackathons allow edits by default. While edits are allowed, turn on **Lock edits when a decision is recorded** to lock answers and attachments as soon as you record a decision, even before you release it. The application deadline still closes edits for everyone.
