@@ -2306,3 +2306,239 @@ async fn partial_funding_snapshots_are_scoped_to_each_acceptance() -> anyhow::Re
     }
     app.close().await
 }
+
+#[tokio::test]
+async fn managers_record_travel_offers_from_submitted_applications() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let manager = app.login("manager").await?;
+    let admin = app.login("admin").await?;
+    let applicant = app.login("traveler").await?;
+    let id = hackathon(&app, "offers", "1 day").await?;
+    organizer(&app, id, manager.user_id, "'application_management'").await?;
+    organizer(&app, id, admin.user_id, "'hackathon_admin'").await?;
+    let version = submitted(&app, &applicant, "offers").await?;
+    let event = "/api/hackathons/offers";
+    let application = format!("{event}/applications/{}", applicant.user_id);
+    let path = format!("{application}/travel-reimbursement");
+    let offer = json!({
+        "application_version": version, "requested": true,
+        "status": "partial", "partial_message": "  Half your train fare.  "
+    });
+    assert_eq!(
+        get(&app, Some(&manager), &path).await?,
+        (StatusCode::OK, Value::Null)
+    );
+    assert_eq!(
+        put(&app, &manager, &path, offer.clone()).await?.0,
+        StatusCode::CONFLICT
+    );
+    let (_, mut settings) = get(&app, None, event).await?;
+    assert_eq!(settings["settings"]["allow_travel_requests"], false);
+    settings["settings"]["allow_travel_requests"] = json!(true);
+    let update = json!({"version": settings["version"], "settings": settings["settings"]});
+    for (actor, expected) in [(&manager, StatusCode::FORBIDDEN), (&admin, StatusCode::OK)] {
+        let (status, body) = send(
+            &app,
+            Some(actor),
+            Method::PATCH,
+            event,
+            Some(update.clone()),
+        )
+        .await?;
+        assert_eq!(status, expected, "{body}");
+    }
+
+    for (field, value) in [
+        ("requested", json!(false)),
+        ("partial_message", Value::Null),
+        ("partial_message", json!("")),
+        ("partial_message", json!(" \t\n ")),
+        ("status", json!("paid")),
+        ("approved_amount", json!("10")),
+    ] {
+        let mut invalid = offer.clone();
+        invalid[field] = value;
+        let (status, error) = put(&app, &manager, &path, invalid).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(error["fields"][field].is_string(), "{error}");
+    }
+    let mut stale = offer.clone();
+    stale["application_version"] = json!(0);
+    assert_eq!(
+        put(&app, &manager, &path, stale).await?.1["code"],
+        "stale_revision"
+    );
+
+    let (status, saved) = put(&app, &manager, &path, offer.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        saved,
+        json!({"status":"partial", "version":1, "partial_message":"Half your train fare.",
+        "approved_amount":null, "currency":null})
+    );
+    assert_eq!(get(&app, Some(&admin), &path).await?.1, saved);
+    assert_eq!(
+        put(&app, &manager, &path, offer.clone()).await?.1["code"],
+        "stale_revision"
+    );
+    let (_, unchanged) = get(&app, Some(&applicant), &application).await?;
+    assert_eq!(unchanged["version"], version);
+    assert_eq!(unchanged["status"], "pending");
+    assert_eq!(unchanged["attendance_status"], Value::Null);
+    assert_eq!(
+        scalar(&app, "SELECT count(*) AS value FROM decision_email_outbox").await?,
+        0
+    );
+    let audit = format!(
+        "SELECT count(*) AS value FROM audit_event WHERE resource_type='reimbursement_application'
+         AND actor_user_id='{0}' AND hackathon_id='{id}' AND version=1
+         AND after_data->>'decided_by'='{0}' AND after_data->>'decided_at' IS NOT NULL",
+        manager.user_id
+    );
+    assert_eq!(scalar(&app, &audit).await?, 1);
+
+    let approved = json!({"application_version": version, "version":1,
+        "status":"approved", "approved_amount":"125.50", "currency":"USD"});
+    for (field, value) in [
+        ("approved_amount", json!("-1")),
+        ("approved_amount", Value::Null),
+        ("currency", json!("usd")),
+        ("partial_message", json!("Stale offer")),
+    ] {
+        let mut invalid = approved.clone();
+        invalid[field] = value;
+        assert_eq!(
+            put(&app, &admin, &path, invalid).await?.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    let (status, full) = put(&app, &admin, &path, approved.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{full}");
+    assert_eq!(full["partial_message"], Value::Null);
+    assert_eq!(full["currency"], "USD");
+    assert_eq!(full["approved_amount"], "125.50");
+    assert_eq!(
+        put(&app, &manager, &path, approved).await?.1["code"],
+        "stale_revision"
+    );
+    let mut revised = offer;
+    revised["version"] = full["version"].clone();
+    let (status, partial) = put(&app, &manager, &path, revised).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(partial["approved_amount"], Value::Null);
+    assert_eq!(partial["currency"], Value::Null);
+    let denied =
+        json!({"application_version":version, "version":partial["version"], "status":"denied"});
+    let (status, result) = put(&app, &manager, &path, denied).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["partial_message"], Value::Null);
+    assert_eq!(result["version"], 4);
+    let closed = json!({"application_version":version, "version":4, "status":"partial",
+        "partial_message":"A new offer."});
+    assert_eq!(
+        put(&app, &manager, &path, closed).await?.0,
+        StatusCode::CONFLICT
+    );
+    app.close().await
+}
+
+#[tokio::test]
+async fn travel_decisions_require_scoped_manager_access() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let manager = app.login("manager").await?;
+    let staff = app.login("staff").await?;
+    let applicant = app.login("applicant").await?;
+    let id = hackathon(&app, "travel", "1 day").await?;
+    let other = hackathon(&app, "other", "1 day").await?;
+    organizer(&app, id, manager.user_id, "'application_management'").await?;
+    organizer(&app, id, staff.user_id, "").await?;
+    organizer(&app, other, staff.user_id, "'hackathon_admin'").await?;
+    let application = format!("/api/hackathons/travel/applications/{}", applicant.user_id);
+    assert_eq!(
+        put(&app, &applicant, &application, json!({"data":{}}))
+            .await?
+            .0,
+        StatusCode::OK
+    );
+    let path = format!("{application}/travel-reimbursement");
+    let self_path = format!(
+        "/api/hackathons/travel/applications/{}/travel-reimbursement",
+        manager.user_id
+    );
+    let other_path = path.replace("/travel/", "/other/");
+    for (actor, target, expected) in [
+        (&staff, &path, StatusCode::FORBIDDEN),
+        (&manager, &self_path, StatusCode::FORBIDDEN),
+        (&manager, &path, StatusCode::NOT_FOUND),
+        (&manager, &other_path, StatusCode::FORBIDDEN),
+        (&staff, &other_path, StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(get(&app, Some(actor), target).await?.0, expected);
+        let body = json!({"status":"denied", "application_version":1, "requested":true});
+        assert_eq!(put(&app, actor, target, body).await?.0, expected);
+    }
+    app.close().await
+}
+
+#[tokio::test]
+async fn travel_offer_reaches_only_the_released_acceptance() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let manager = app.login("manager").await?;
+    let applicant = app.login("traveler").await?;
+    let id = hackathon(&app, "trip", "1 day").await?;
+    organizer(&app, id, manager.user_id, "'application_management'").await?;
+    let version = submitted(&app, &applicant, "trip").await?;
+    fixture(&app, Scope::HackathonExclusive(id), format!(r#"
+        UPDATE hackathon SET reimbursement_categories='{{"travel":{{"enabled":false}},"hotel":{{}}}}'
+        WHERE id='{id}';
+        INSERT INTO reimbursement_application(id, application_id, hackathon_id, category_key, status, data, evidence)
+        SELECT gen_random_uuid(), id, hackathon_id, category, 'pending', '{{}}', '{{"receipt":"private"}}'
+        FROM application CROSS JOIN (VALUES ('travel'), ('hotel')) AS categories(category)
+        WHERE hackathon_id='{id}'"#)).await?;
+
+    let settings = "/api/hackathons/trip/decision-email";
+    let (_, mut config) = get(&app, Some(&manager), settings).await?;
+    config["settings"]["enabled"] = json!(true);
+    config["settings"]["accepted"]["message"] = json!("Welcome!");
+    assert_eq!(
+        put(&app, &manager, settings, config).await?.0,
+        StatusCode::OK
+    );
+    let (status, decision) = decide(
+        &app,
+        &manager,
+        "trip",
+        applicant.user_id,
+        json!({"status":"accepted", "version":version}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let path = format!(
+        "/api/hackathons/trip/applications/{}/travel-reimbursement",
+        applicant.user_id
+    );
+    let (_, pending) = get(&app, Some(&manager), &path).await?;
+    assert_eq!(pending["status"], "pending");
+    assert!(pending.get("evidence").is_none());
+    let offer = json!({"application_version":decision["version"], "version":pending["version"],
+        "status":"partial", "partial_message":"We can cover half your fare."});
+    let (status, saved) = put(&app, &manager, &path, offer).await?;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        scalar(
+            &app,
+            "SELECT count(*) AS value FROM reimbursement_application
+        WHERE category_key='hotel' AND status='pending' AND version=1"
+        )
+        .await?,
+        1
+    );
+    assert_eq!(
+        scalar(&app, "SELECT count(*) AS value FROM decision_email_outbox").await?,
+        0
+    );
+    assert_eq!(release_all(&app, &manager, "trip").await?.0, StatusCode::OK);
+    assert_eq!(scalar(&app, "SELECT count(*) AS value FROM decision_email_outbox
+        WHERE recipient='traveler@example.com' AND message=E'Welcome!\\n\\nWe can cover half your fare.'").await?, 1);
+    app.close().await
+}

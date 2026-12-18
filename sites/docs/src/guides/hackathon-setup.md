@@ -30,6 +30,12 @@ x-csrf-token: <csrf-token>
 
 On 201, save the returned slug and version. On 409, pick a different slug.
 
+### Travel requests
+
+Hackathon admins can set `settings.allow_travel_requests` to `true` to let managers [record new travel requests](applications.md#record-travel-funding) from submitted answers. Add a travel question to the application form so reviewers can verify each request. The setting does not add a question or create requests automatically.
+
+New hackathons default to `false`. Omit the setting when updating to keep its current value. Turning it off prevents new requests and preserves existing requests, decisions and other reimbursement categories.
+
 ### File fields
 
 `file_fields` sets which files applicants can upload. Each key is the application answer that will hold the file ID. If you omit `file_fields`, the hackathon accepts a `resume` PDF up to 5 MB:

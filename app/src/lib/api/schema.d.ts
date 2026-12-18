@@ -266,6 +266,22 @@ export interface paths {
     patch: operations["decide_application"];
     trace?: never;
   };
+  "/api/hackathons/{slug}/applications/{user_id}/travel-reimbursement": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations["read_travel"];
+    put: operations["save_travel"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/hackathons/{slug}/applications/{user_id}/withdraw": {
     parameters: {
       query?: never;
@@ -711,6 +727,11 @@ export interface components {
        *     Omit to retain the current setting on update. Defaults to true on create.
        */
       allow_application_edits?: boolean | null;
+      /**
+       * @description Allow managers to record new travel requests from submitted applications.
+       *     Defaults to false on create. Omit on update to keep the existing setting.
+       */
+      allow_travel_requests?: boolean | null;
       /** Format: date-time */
       application_deadline: string;
       /** @description The application form. See `Form` for the format. */
@@ -754,6 +775,36 @@ export interface components {
        *     Defaults to America/New_York on create.
        */
       time_zone?: string | null;
+    };
+    TravelDecision: {
+      /**
+       * Format: int32
+       * @description Revision of the submitted application the manager reviewed.
+       */
+      application_version: number;
+      /** @description Exact nonnegative decimal for full approval only. */
+      approved_amount?: string | null;
+      /** @description Three uppercase letters for full approval only. */
+      currency?: string | null;
+      /** @description Applicant-facing text for partial funding only. */
+      partial_message?: string | null;
+      /** @description Confirm the applicant asked for travel funding before creating a request. */
+      requested?: boolean;
+      /** @description One of partial, approved or denied. */
+      status: string;
+      /**
+       * Format: int32
+       * @description Required for an existing request. Omit for the first decision.
+       */
+      version?: number | null;
+    };
+    TravelReimbursement: {
+      approved_amount?: string | null;
+      currency?: string | null;
+      partial_message?: string | null;
+      status: string;
+      /** Format: int32 */
+      version: number;
     };
     UpdateHackathon: {
       is_active?: boolean | null;
@@ -1908,6 +1959,150 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["Application"];
+        };
+      };
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      409: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  read_travel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        slug: string;
+        user_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TravelReimbursement"] | null;
+        };
+      };
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  save_travel: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        slug: string;
+        user_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["TravelDecision"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["TravelReimbursement"];
         };
       };
       400: {

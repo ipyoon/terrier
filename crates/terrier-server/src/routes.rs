@@ -3,12 +3,16 @@ use utoipa::{OpenApi, openapi};
 
 use crate::{
     applications, decision_email, directory, exports, files, hackathons, organizers, profile,
-    state::AppState,
+    reimbursements, state::AppState,
 };
 
 pub fn routes() -> (Router<AppState>, openapi::OpenApi) {
     [
         (profile::routes(), profile::ProfileApiDoc::openapi()),
+        (
+            reimbursements::routes(),
+            reimbursements::ReimbursementApiDoc::openapi(),
+        ),
         (
             applications::routes(),
             applications::ApplicationsApiDoc::openapi(),

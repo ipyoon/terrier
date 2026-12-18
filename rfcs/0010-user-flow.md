@@ -101,13 +101,13 @@ This role is granted when a submitted application includes a reimbursement reque
 
 **Features:**
 
-- View reimbursement request status (pending, approved, denied, withdrawn)
+- View reimbursement request status (pending, approved, partial, denied, withdrawn)
 
-Approval records the approved amount and currency for that request. Request status is independent of application acceptance and attendance confirmation. Declining attendance flags approved requests for organizer review rather than silently canceling an approval or payment.
+Full approval records the amount and currency. For partial funding, an application manager or admin writes an offer describing what the event will cover. Releasing an acceptance includes each partial offer in the decision email when emails are enabled. Request status is independent of application acceptance and attendance confirmation. Declining attendance flags approved requests for organizer review rather than silently canceling an approval or payment.
 
 #### `reimbursement-denied`
 
-Applicants can read the request and denial but cannot edit it. An application manager may reopen it with a recorded reason. Pending, approved, denied, and withdrawn are request states, not hackathon roles. Receipts and expense amounts belong to a dedicated reimbursement form; they are never public profile fields. Payment processing is outside this RFC.
+Applicants can read the request and denial but cannot edit it. An application manager may reopen it with a recorded reason. Pending, approved, partial, denied, and withdrawn are request states, not hackathon roles. Receipts and expense amounts belong to a dedicated reimbursement form; they are never public profile fields. Payment processing is outside this RFC.
 
 ______________________________________________________________________
 
@@ -189,7 +189,7 @@ This role will have access to the full list of applications, with the ability to
 - Edit application details on behalf of applicants (for changes to non-editable fields)
 - View a section highlighting recently updated applications (preferably with diffs)
 - View all reimbursement requests
-- Approve, deny, or reopen individual reimbursement requests, specifying an approved amount and preserving decision history
+- Approve, partially fund, deny, or reopen individual reimbursement requests while preserving decision history
 
 ______________________________________________________________________
 

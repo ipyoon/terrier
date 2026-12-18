@@ -118,6 +118,35 @@ Each action first asks for confirmation and says how many applicants it affects 
 
 In an application, open the PDF filename to preview the resume in a new tab or choose **Download** to save it. Decision controls are available above and below the answers.
 
+## Record travel funding
+
+Application managers and hackathon admins can review another applicant's travel funding at `/api/hackathons/{slug}/applications/{user_id}/travel-reimbursement`. Use the applicant's Terrier user ID. The applicant must have submitted an application. This route never returns receipts or internal decision reasons.
+
+1. Read the submitted answers to verify that the applicant requested travel support. Keep the application's `version`.
+1. Send `GET` to the travel reimbursement route. A successful response contains the saved request or `null` if none exists.
+1. Send `PUT` to the same route. For a new request, [enable travel requests](hackathon-setup.md#travel-requests) first, confirm the request with `requested: true` and omit `version`. For an existing request, include its own `version` alongside `application_version`.
+
+For example, to record a first partial offer on application revision 3, send the following body.
+
+```json
+{
+  "application_version": 3,
+  "requested": true,
+  "status": "partial",
+  "partial_message": "We can cover half your round-trip train fare."
+}
+```
+
+| Decision | Fields to send with the decision |
+| -- | -- |
+| `partial` | A nonblank `partial_message` for the applicant's [acceptance email](#decision-emails). |
+| `approved` | A nonnegative decimal string in `approved_amount` and a three-letter uppercase `currency`, such as `"125.50"` and `"USD"`. |
+| `denied` | Omit the message, amount and currency. This closes the request. |
+
+A successful save returns the updated request and its new version. Switching decisions clears fields that no longer apply. Saving does not change admission or attendance, release a decision or send an email. Save funding offers before releasing acceptances.
+
+On `409 stale_revision`, reload both the application and travel request before deciding again. Withdrawn applications and closed requests (denied, withdrawn, legacy rejected or paid) return `409 conflict` on save. On `422`, show the field errors and correct the decision.
+
 ## Decide an application
 
 Application managers and admins accept, waitlist or reject a submitted application with `PATCH /api/hackathons/{slug}/applications/{user_id}/status`:

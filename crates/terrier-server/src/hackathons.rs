@@ -80,6 +80,9 @@ struct Settings {
     /// Whether recording a decision locks edits before it is released.
     /// Omit to retain the current setting on update. Defaults to false on create.
     lock_application_edits_on_decision: Option<bool>,
+    /// Allow managers to record new travel requests from submitted applications.
+    /// Defaults to false on create. Omit on update to keep the existing setting.
+    allow_travel_requests: Option<bool>,
     /// IANA time zone for the event. Omit to retain the current setting on update.
     /// Defaults to America/New_York on create.
     time_zone: Option<String>,
@@ -210,6 +213,9 @@ impl Settings {
             && self
                 .lock_application_edits_on_decision
                 .is_none_or(|lock| lock == current.lock_application_edits_on_decision)
+            && self.allow_travel_requests.is_none_or(|allow| {
+                allow == travel_requests_allowed(&current.reimbursement_categories)
+            })
     }
 
     fn apply(self, model: &mut hackathon::ActiveModel) -> Result<(), ApiError> {
@@ -232,6 +238,26 @@ impl Settings {
         if let Some(lock) = self.lock_application_edits_on_decision {
             model.lock_application_edits_on_decision = Set(lock);
         }
+        if let Some(allow) = self.allow_travel_requests {
+            let mut categories = model
+                .reimbursement_categories
+                .take()
+                .unwrap_or_else(|| json!({}));
+            if allow != travel_requests_allowed(&categories) {
+                let travel = categories
+                    .as_object_mut()
+                    .context("invalid reimbursement categories")
+                    .map_err(ApiError::Internal)?
+                    .entry("travel")
+                    .or_insert_with(|| json!({}));
+                travel
+                    .as_object_mut()
+                    .context("invalid travel reimbursement category")
+                    .map_err(ApiError::Internal)?
+                    .insert("enabled".into(), json!(allow));
+            }
+            model.reimbursement_categories = Set(categories);
+        }
         if let Some(zone) = self.time_zone {
             model.time_zone = Set(zone);
         }
@@ -240,6 +266,10 @@ impl Settings {
             .map_err(ApiError::Internal)?);
         Ok(())
     }
+}
+
+pub(crate) fn travel_requests_allowed(categories: &Value) -> bool {
+    categories.pointer("/travel/enabled") == Some(&Value::Bool(true))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -290,6 +320,9 @@ impl TryFrom<hackathon::Model> for Hackathon {
                 confirmation_window_days: model.confirmation_window_days,
                 allow_application_edits: Some(model.allow_application_edits),
                 lock_application_edits_on_decision: Some(model.lock_application_edits_on_decision),
+                allow_travel_requests: Some(travel_requests_allowed(
+                    &model.reimbursement_categories,
+                )),
                 time_zone: Some(model.time_zone),
             },
         })
