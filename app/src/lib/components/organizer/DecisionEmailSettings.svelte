@@ -2,16 +2,19 @@
   import { onMount, tick } from "svelte";
   import { api } from "$lib/api/client";
   import type { components } from "$lib/api/schema";
+  import { travelEmailMessage } from "$lib/applications/travel";
 
   type Configuration = components["schemas"]["DecisionEmailConfiguration"];
+  type Application = components["schemas"]["Application"];
   type Outcome = "accepted" | "waitlisted" | "rejected";
 
-  let { slug, name, confirmationDeadline, confirmationWindowDays, timeZone }: {
+  let { slug, name, confirmationDeadline, confirmationWindowDays, timeZone, applications }: {
     slug: string;
     name: string;
     confirmationDeadline: string | null;
     confirmationWindowDays: number | null;
     timeZone: string;
+    applications: Application[];
   } = $props();
   let configuration = $state<Configuration>();
   let outcome = $state<Outcome>("accepted");
@@ -24,6 +27,10 @@
   const hackathonToken = "{hackathon}";
   let messageInput = $state<HTMLTextAreaElement>();
   let template = $derived(configuration?.settings[outcome]);
+  const acceptedApplicants = $derived(applications.filter((application) => application.status === "accepted"));
+  let previewApplicantId = $derived(acceptedApplicants[0]?.user_id);
+  const previewApplicant = $derived(acceptedApplicants.find(({ user_id }) => user_id === previewApplicantId));
+  let funding = $derived(configuration && outcome === "accepted" && previewApplicant ? loadFunding(previewApplicant.user_id) : null);
   let now = $state(Date.now());
   const fixedDeadline = $derived(confirmationDeadline ? Date.parse(confirmationDeadline) : null);
   const deadlineExpired = $derived(fixedDeadline !== null && fixedDeadline <= now);
@@ -67,6 +74,14 @@
     const timer = window.setInterval(() => { now = Date.now(); }, 1000);
     return () => window.clearInterval(timer);
   });
+
+  async function loadFunding(user_id: string) {
+    const { data, error } = await api.GET("/api/hackathons/{slug}/applications/{user_id}/travel-reimbursement", {
+      params: { path: { slug, user_id } },
+    });
+    if (data === undefined) throw new Error(error?.message ?? "Couldn't load travel funding.");
+    return travelEmailMessage(data);
+  }
 
   function edited() {
     saved = "";
@@ -154,16 +169,51 @@
         </div>
         <div class="preview" aria-label="Email preview">
           <h3>Preview</h3>
-          <p class="subject">{render(template.subject)}</p>
-          <div class="message">
-            <p>{render(template.message.trim())}</p>
-            {#if outcome === "accepted" && deadlineLabel && !deadlineExpired}
-              <p>Confirm by {deadlineLabel}.</p>
-            {/if}
-            <p>Open your application: {applicationUrl}</p>
-          </div>
+          {#if !configuration.settings.enabled}
+            <p class="hint">Decision emails are disabled.</p>
+          {/if}
           {#if outcome === "accepted"}
-            <p class="hint">Saved partial funding offers are added individually when acceptances are released.</p>
+            {#if previewApplicant}
+              <label class="preview-applicant" for="decision-email-preview-applicant">Preview for
+                <select id="decision-email-preview-applicant" bind:value={previewApplicantId}>
+                  {#each acceptedApplicants as applicant (applicant.user_id)}
+                    <option value={applicant.user_id}>{applicant.applicant.display_name} ({applicant.applicant.email})</option>
+                  {/each}
+                </select>
+              </label>
+              {#if previewApplicant.decision_released_at}
+                <p class="hint">Already released. This shows the current draft, not the email sent earlier.</p>
+              {/if}
+            {:else}
+              <p class="hint">Choose an accepted applicant once available to see their saved partial travel offer.</p>
+            {/if}
+            {#if confirmationWindowDays !== null}
+              <p class="hint">The deadline assumes release today.</p>
+            {/if}
+          {/if}
+          {#snippet email(subject: string, message: string, offer: string | null)}
+            <p class="subject">{render(subject.trim())}</p>
+            <div class="message">
+              <p>{render(message.trim())}</p>
+              {#if offer}<p>{offer}</p>{/if}
+              {#if outcome === "accepted" && deadlineLabel && !deadlineExpired}
+                <p>Confirm by {deadlineLabel}.</p>
+              {/if}
+              <p>Open your application: {applicationUrl}</p>
+            </div>
+          {/snippet}
+          {#if funding && previewApplicant}
+            {#await funding}
+              <p role="status">Loading travel funding...</p>
+            {:then offer}
+              <p class="hint">{offer ? "The saved partial travel offer appears after your message." : "No partial travel offer. The email omits the travel paragraph."}</p>
+              {@render email(template.subject, template.message, offer)}
+            {:catch}
+              <p role="alert">Couldn't load travel funding for this preview.</p>
+              <button type="button" class="secondary" onclick={() => funding = loadFunding(previewApplicantId!)}>Retry</button>
+            {/await}
+          {:else}
+            {@render email(template.subject, template.message, null)}
           {/if}
           {#if outcome === "accepted" && deadlineExpired}
             <p class="hint">The confirmation deadline has passed. Update it before releasing acceptances.</p>
@@ -244,6 +294,10 @@
     margin: 0 0 0.75rem;
   }
 
+  .hint + .subject {
+    margin-top: 1rem;
+  }
+
   .subject {
     font-weight: 600;
     padding-bottom: 0.75rem;
@@ -259,6 +313,19 @@
   .message p {
     margin: 0;
     white-space: pre-wrap;
+  }
+
+  .preview-applicant {
+    display: grid;
+    gap: 0.375rem;
+    margin-bottom: 0.75rem;
+  }
+
+  .preview-applicant select {
+    min-width: 0;
+    width: 100%;
+    font: inherit;
+    box-sizing: border-box;
   }
 
   .placeholder-picker {

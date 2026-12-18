@@ -13,6 +13,10 @@ export function travelDraft(request: Request | null) {
   };
 }
 
+export function travelEmailMessage(request: Request | null) {
+  return request?.status === "partial" ? (request.partial_message?.trim() ?? null) : null;
+}
+
 export function travelDecision(
   draft: ReturnType<typeof travelDraft>,
   applicationVersion: number,

@@ -1,8 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { travelDecision, travelDraft } from "./travel.ts";
+import { travelDecision, travelDraft, travelEmailMessage } from "./travel.ts";
 
 const partial = { version: 4, status: "partial", partial_message: "Half your train fare." };
+
+void test("only saved partial travel decisions add text to acceptance emails", () => {
+  assert.equal(travelEmailMessage(partial), partial.partial_message);
+  assert.equal(
+    travelEmailMessage({ ...partial, partial_message: "  Train fare.\nBus fare. " }),
+    "Train fare.\nBus fare.",
+  );
+  for (const status of ["approved", "denied", "pending", "withdrawn", "paid", "rejected"]) {
+    assert.equal(travelEmailMessage({ ...partial, status }), null);
+  }
+  assert.equal(travelEmailMessage(null), null);
+});
 
 void test("a new request requires confirmation, a decision and a nonblank partial offer", () => {
   const draft = travelDraft(null);

@@ -442,7 +442,14 @@
 }}>
   <button type="button" class="secondary email-close" onclick={() => emailDialog?.close()}>Close</button>
   {#if emailOpen && eventName}
-    <DecisionEmailSettings {slug} name={eventName} {confirmationDeadline} {confirmationWindowDays} {timeZone} />
+    <DecisionEmailSettings
+      {slug}
+      name={eventName}
+      {confirmationDeadline}
+      {confirmationWindowDays}
+      {timeZone}
+      applications={applications ?? []}
+    />
   {/if}
 </dialog>
 
