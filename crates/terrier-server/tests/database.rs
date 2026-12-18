@@ -670,7 +670,15 @@ async fn partial_reimbursement_preserves_history_and_amount_checks() -> anyhow::
             format!("UPDATE reimbursement_application SET {fields} WHERE id='{travel}'"),
         )
     };
-    update("status='partial'")
+    for fields in [
+        "partial_message='Stale offer'",
+        "status='partial', decision_reason='Internal note'",
+        "status='partial', partial_message=''",
+        "status='partial', partial_message=' \t\n '",
+    ] {
+        ensure!(update(fields).await.is_err(), "accepted {fields}");
+    }
+    update("status='partial', partial_message='We can fund half your fare.'")
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let request = reimbursement_application::Entity::find_by_id(travel)
@@ -678,6 +686,10 @@ async fn partial_reimbursement_preserves_history_and_amount_checks() -> anyhow::
         .await?
         .context("missing travel request")?;
     assert_eq!(request.status, ReimbursementStatus::Partial);
+    assert_eq!(
+        request.partial_message.as_deref(),
+        Some("We can fund half your fare.")
+    );
     let paid = scalar(
         db,
         "SELECT count(*) AS value FROM reimbursement_application
@@ -687,7 +699,8 @@ async fn partial_reimbursement_preserves_history_and_amount_checks() -> anyhow::
     assert_eq!(paid, 1);
 
     for fields in [
-        "status='approved'",
+        "status='denied'",
+        "status='approved', partial_message=NULL",
         "approved_amount=10",
         "currency='USD'",
         "approved_amount=-1, currency='USD'",
@@ -695,7 +708,7 @@ async fn partial_reimbursement_preserves_history_and_amount_checks() -> anyhow::
     ] {
         ensure!(update(fields).await.is_err(), "accepted {fields}");
     }
-    update("status='approved', approved_amount=10, currency='USD'")
+    update("status='approved', partial_message=NULL, approved_amount=10, currency='USD'")
         .await
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     database.close().await

@@ -26,6 +26,8 @@ pub struct Model {
     #[sea_orm(column_type = "Text", nullable)]
     pub decision_reason: Option<String>,
     pub version: i32,
+    #[sea_orm(column_type = "Text", nullable)]
+    pub partial_message: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
