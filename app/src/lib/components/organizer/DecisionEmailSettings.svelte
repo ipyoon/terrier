@@ -162,6 +162,9 @@
             {/if}
             <p>Open your application: {applicationUrl}</p>
           </div>
+          {#if outcome === "accepted"}
+            <p class="hint">Saved partial funding offers are added individually when acceptances are released.</p>
+          {/if}
           {#if outcome === "accepted" && deadlineExpired}
             <p class="hint">The confirmation deadline has passed. Update it before releasing acceptances.</p>
           {/if}

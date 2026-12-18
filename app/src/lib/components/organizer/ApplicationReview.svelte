@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { api } from "$lib/api/client";
   import type { components } from "$lib/api/schema";
+  import TravelFunding from "./TravelFunding.svelte";
   import FormRenderer from "$lib/forms/FormRenderer.svelte";
   import type { AttachedFile } from "$lib/forms/types";
 
@@ -12,6 +13,7 @@
     userId,
     heading = "h1",
     confirmationDeadline,
+    allowTravelRequests,
     deciding = $bindable(false),
     onchange,
   }: {
@@ -21,6 +23,7 @@
     heading?: "h1" | "h2";
     /** The hackathon's fixed confirmation date, after which the server refuses new acceptances. */
     confirmationDeadline?: string | null;
+    allowTravelRequests: boolean;
     /** Whether a decision is being saved. */
     deciding?: boolean;
     /** Called with the latest application after each load or saved decision. */
@@ -246,6 +249,10 @@
       <p role="status">No submitted answers.</p>
     {/if}
   </section>
+
+  {#if application.can_manage && application.status !== "withdrawn"}
+    <TravelFunding {slug} {application} allowNew={allowTravelRequests} bind:busy={deciding} reload={load} />
+  {/if}
 
   {#if application.can_manage && !locked && application.status !== "withdrawn"}
     <section class="decision decision-footer" aria-label="Application decision">

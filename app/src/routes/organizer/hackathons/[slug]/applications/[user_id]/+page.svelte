@@ -12,7 +12,12 @@
 <p><a href="../">Back to applications</a></p>
 
 {#key `${slug}/${userId}`}
-  <ApplicationReview {slug} {userId} confirmationDeadline={data.hackathon.settings.confirmation_deadline} />
+  <ApplicationReview
+    {slug}
+    {userId}
+    confirmationDeadline={data.hackathon.settings.confirmation_deadline}
+    allowTravelRequests={data.hackathon.settings.allow_travel_requests ?? false}
+  />
 {/key}
 
 <style>

@@ -32,6 +32,8 @@ On 201, save the returned slug and version. On 409, pick a different slug.
 
 ### Travel requests
 
+In **Settings**, under **Travel funding**, select **Allow managers to record new travel requests** and save the settings. Managers can then confirm requests when reviewing submitted applications.
+
 Hackathon admins can set `settings.allow_travel_requests` to `true` to let managers [record new travel requests](applications.md#record-travel-funding) from submitted answers. Add a travel question to the application form so reviewers can verify each request. The setting does not add a question or create requests automatically.
 
 New hackathons default to `false`. Omit the setting when updating to keep its current value. Turning it off prevents new requests and preserves existing requests, decisions and other reimbursement categories.

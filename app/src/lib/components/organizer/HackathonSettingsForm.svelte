@@ -18,6 +18,7 @@
   let form = $state(untrack(() => ({
     ...initial,
     time_zone: initial.time_zone ?? "America/New_York",
+    allow_travel_requests: initial.allow_travel_requests ?? false,
     allow_application_edits: initial.allow_application_edits ?? true,
     lock_application_edits_on_decision: initial.lock_application_edits_on_decision ?? false,
     bug_report_url: initial.bug_report_url ?? "",
@@ -203,6 +204,21 @@
   </fieldset>
 
   <fieldset>
+    <legend>Travel funding</legend>
+    <div class="field wide">
+      <label class="edit-setting" for="allow_travel_requests">
+        <input id="allow_travel_requests" type="checkbox" bind:checked={form.allow_travel_requests} />
+        Allow managers to record new travel requests
+      </label>
+      <div class="hint">
+        Add a travel question to the application form so managers can verify requests.
+        Turning this off keeps existing requests and decisions.
+      </div>
+      {#if errors.allow_travel_requests}<p role="alert">{errors.allow_travel_requests}</p>{/if}
+    </div>
+  </fieldset>
+
+  <fieldset>
     <legend>Attendance confirmation</legend>
     <div class="field">
       <label for="time_zone">Hackathon time zone</label>
@@ -238,6 +254,11 @@
 </form>
 
 <style>
+  .hint {
+    margin-top: 0.5rem;
+    color: var(--text-muted);
+  }
+
   .edit-setting {
     display: flex;
     align-items: center;

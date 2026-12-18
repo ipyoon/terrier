@@ -72,6 +72,7 @@
   let search = $state("");
   let questions = $state<Question[]>([]);
   let questionsError = $state<string | null>(null);
+  let allowTravelRequests = $state(false);
   let confirmationDeadline = $state<string | null>(null);
   let confirmationWindowDays = $state<number | null>(null);
   let timeZone = $state("America/New_York");
@@ -89,6 +90,7 @@
     eventName = null;
     emailDialog?.close();
     questionsError = null;
+    allowTravelRequests = false;
     confirmationDeadline = null;
     confirmationWindowDays = null;
     timeZone = "America/New_York";
@@ -107,6 +109,7 @@
         }
 
         eventName = data.settings.name;
+        allowTravelRequests = data.settings.allow_travel_requests ?? false;
         confirmationDeadline = data.settings.confirmation_deadline ?? null;
         confirmationWindowDays = data.settings.confirmation_window_days ?? null;
         timeZone = data.settings.time_zone ?? "America/New_York";
@@ -816,6 +819,7 @@
           userId={selected}
           heading="h2"
           {confirmationDeadline}
+          {allowTravelRequests}
           bind:deciding
           onchange={(changed) => {
             if (applications) applications = updateApplications(applications, [changed]);

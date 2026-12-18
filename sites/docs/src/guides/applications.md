@@ -120,6 +120,16 @@ In an application, open the PDF filename to preview the resume in a new tab or c
 
 ## Record travel funding
 
+### In the browser
+
+Open an applicant in **Applications** and review their answers. Under **Travel funding**, confirm that the applicant requested support if this is their first decision. If you cannot find the controls, ask a hackathon admin to [enable travel requests](hackathon-setup.md#travel-requests).
+
+Choose **Partial funding** and write the exact offer the applicant should receive. Choose **Full approval** to record a fixed amount and currency, or **Deny request** to close the request. Select **Save travel funding** separately from the admission decision. Reopen the review to check the saved offer.
+
+Save before releasing acceptances. If decision emails are enabled, Terrier includes the saved partial offer when it queues an acceptance. Changes after release do not update a queued message or send a replacement.
+
+### Through the API
+
 Application managers and hackathon admins can review another applicant's travel funding at `/api/hackathons/{slug}/applications/{user_id}/travel-reimbursement`. Use the applicant's Terrier user ID. The applicant must have submitted an application. This route never returns receipts or internal decision reasons.
 
 1. Read the submitted answers to verify that the applicant requested travel support. Keep the application's `version`.
