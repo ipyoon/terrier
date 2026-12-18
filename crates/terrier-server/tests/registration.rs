@@ -2143,3 +2143,166 @@ async fn decision_email_snapshots_follow_releases() -> anyhow::Result<()> {
     assert_eq!(count().await?, 2);
     app.close().await
 }
+
+async fn funding_requests(app: &TestApp, id: Uuid) -> anyhow::Result<()> {
+    fixture(
+        app,
+        Scope::HackathonExclusive(id),
+        format!(
+            r#"
+        UPDATE hackathon SET reimbursement_categories =
+            '{{"travel":{{}},"hotel":{{}},"meals":{{}},"bus":{{}}}}' WHERE id='{id}';
+        INSERT INTO reimbursement_application
+            (id, application_id, hackathon_id, data, category_key, status, partial_message,
+             decision_reason, approved_amount, currency)
+        SELECT gen_random_uuid(), a.id, a.hackathon_id, '{{}}', r.category,
+               r.status::reimbursement_status, r.message, 'Private note',
+               CASE WHEN r.status='approved' THEN 100 END,
+               CASE WHEN r.status='approved' THEN 'USD' END
+        FROM application a JOIN "user" u ON u.id=a.user_id
+        JOIN (VALUES
+            ('both', 'travel', 'partial', 'Half your train fare.'),
+            ('both', 'hotel', 'partial', 'One hotel night.'),
+            ('travel', 'travel', 'partial', 'Up to $40 for travel.'),
+            ('other', 'travel', 'approved', NULL),
+            ('other', 'hotel', 'denied', NULL),
+            ('other', 'meals', 'pending', NULL),
+            ('other', 'bus', 'withdrawn', NULL),
+            ('waiting', 'travel', 'partial', 'Waitlisted offer.'),
+            ('rejected', 'travel', 'partial', 'Rejected offer.')
+        ) r(name, category, status, message) ON u.email=r.name || '@example.com'
+        WHERE a.hackathon_id='{id}'"#
+        ),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn partial_funding_respects_disabled_decision_emails() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let manager = app.login("manager").await?;
+    let applicant = app.login("travel").await?;
+    let id = hackathon(&app, "funding", "1 day").await?;
+    organizer(&app, id, manager.user_id, "'application_management'").await?;
+    let version = submitted(&app, &applicant, "funding").await?;
+    funding_requests(&app, id).await?;
+    assert_eq!(
+        scalar(
+            &app,
+            "SELECT count(*) AS value FROM reimbursement_application WHERE status='partial'"
+        )
+        .await?,
+        1
+    );
+    let (status, _) = decide(
+        &app,
+        &manager,
+        "funding",
+        applicant.user_id,
+        json!({"status": "accepted", "version": version}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        release_all(&app, &manager, "funding").await?.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        scalar(&app, "SELECT count(*) AS value FROM decision_email_outbox").await?,
+        0
+    );
+    app.close().await
+}
+
+#[tokio::test]
+async fn partial_funding_snapshots_are_scoped_to_each_acceptance() -> anyhow::Result<()> {
+    use sea_orm::EntityTrait;
+    use terrier_server::entities::decision_email_outbox;
+
+    let app = TestApp::new().await?;
+    let manager = app.login("manager").await?;
+    let id = hackathon(&app, "funding", "1 day").await?;
+    organizer(&app, id, manager.user_id, "'application_management'").await?;
+    let path = "/api/hackathons/funding/decision-email";
+    let (status, mut config) = get(&app, Some(&manager), path).await?;
+    assert_eq!(status, StatusCode::OK);
+    config["settings"]["enabled"] = json!(true);
+    config["settings"]["accepted"]["message"] = json!("Welcome to {hackathon}!");
+    config["settings"]["waitlisted"]["message"] = json!("Waitlisted");
+    config["settings"]["rejected"]["message"] = json!("Rejected");
+    assert_eq!(put(&app, &manager, path, config).await?.0, StatusCode::OK);
+
+    for (name, decision) in [
+        ("both", "accepted"),
+        ("travel", "accepted"),
+        ("other", "accepted"),
+        ("none", "accepted"),
+        ("waiting", "waitlisted"),
+        ("rejected", "rejected"),
+    ] {
+        let applicant = app.login(name).await?;
+        let version = submitted(&app, &applicant, "funding").await?;
+        let (status, _) = decide(
+            &app,
+            &manager,
+            "funding",
+            applicant.user_id,
+            json!({"status": decision, "version": version}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+    }
+    funding_requests(&app, id).await?;
+    assert_eq!(
+        scalar(
+            &app,
+            "SELECT count(*) AS value FROM reimbursement_application"
+        )
+        .await?,
+        9
+    );
+    assert_eq!(
+        scalar(&app, "SELECT count(*) AS value FROM decision_email_outbox").await?,
+        0
+    );
+    assert_eq!(
+        release_all(&app, &manager, "funding").await?.0,
+        StatusCode::OK
+    );
+
+    fixture(
+        &app,
+        Scope::HackathonExclusive(id),
+        format!(
+            "UPDATE reimbursement_application SET status='denied', partial_message=NULL
+         WHERE hackathon_id='{id}' AND status='partial'"
+        ),
+    )
+    .await?;
+    let jobs = decision_email_outbox::Entity::find().all(&app.db).await?;
+    assert_eq!(jobs.len(), 6);
+    let messages = jobs
+        .into_iter()
+        .map(|job| (job.recipient, job.message))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for (name, expected) in [
+        (
+            "both",
+            "Welcome to Fixture!\n\nOne hotel night.\n\nHalf your train fare.",
+        ),
+        ("travel", "Welcome to Fixture!\n\nUp to $40 for travel."),
+        ("other", "Welcome to Fixture!"),
+        ("none", "Welcome to Fixture!"),
+        ("waiting", "Waitlisted"),
+        ("rejected", "Rejected"),
+    ] {
+        assert_eq!(
+            messages
+                .get(&format!("{name}@example.com"))
+                .map(String::as_str),
+            Some(expected),
+            "{name}"
+        );
+    }
+    app.close().await
+}

@@ -199,4 +199,8 @@ In **Applications**, open **Decision emails** to edit the subject and message fo
 
 Turn on **Email applicants when decisions are released** to queue emails for future releases. Saving preliminary decisions and editing templates do not queue messages. Each release uses the saved template at the time of release. Email delivery runs separately from decision publication.
 
+When you release an acceptance, Terrier appends the applicant's saved partial funding messages after the template and before the confirmation deadline and application link. Each partially funded category gets its own paragraph, ordered by category key. Include the expense and the offer in each message, such as "We can cover half your train fare."
+
+Other reimbursement statuses and internal decision reasons add no text. Waitlist and rejection emails never include funding messages. Changing a reimbursement after release does not change a queued email or send another one.
+
 Production uses the SMTP settings supplied by Governance. To capture messages on a local test instance instead, set `DECISION_EMAIL_CAPTURE_DIR` to an existing private directory and omit the SMTP configuration. The server writes an EML file for each delivery. Use a disposable database and synthetic applicants for previews.

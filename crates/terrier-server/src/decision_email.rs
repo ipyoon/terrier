@@ -6,7 +6,8 @@ use anyhow::Context;
 use axum::{Json, Router, extract::State, routing::get};
 use sea_orm::{
     ActiveValue::Set,
-    ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, QueryFilter,
+    ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, QueryFilter, QueryOrder,
+    QuerySelect,
     sea_query::{Expr, OnConflict},
 };
 use serde::{Deserialize, Serialize};
@@ -19,7 +20,9 @@ use crate::{
     auth::policy::{Auth, ManageApplications},
     entities::{
         application, decision_email_outbox as outbox, decision_email_settings as email_settings,
-        hackathon, sea_orm_active_enums::ApplicationStatus, user,
+        hackathon, reimbursement_application,
+        sea_orm_active_enums::{ApplicationStatus, ReimbursementStatus},
+        user,
     },
     error::{ApiError, ErrorResponse},
     state::AppState,
@@ -188,6 +191,38 @@ async fn save(
     Ok(Json(saved))
 }
 
+async fn partial_messages(
+    db: &DatabaseTransaction,
+    hackathon_id: Uuid,
+    released: &[application::Model],
+) -> Result<BTreeMap<Uuid, Vec<String>>, ApiError> {
+    use reimbursement_application::Column;
+
+    let accepted = released
+        .iter()
+        .filter(|model| model.status == Some(ApplicationStatus::Accepted))
+        .map(|model| model.id)
+        .collect::<Vec<_>>();
+    let mut messages = BTreeMap::<Uuid, Vec<String>>::new();
+    if accepted.is_empty() {
+        return Ok(messages);
+    }
+    let requests = reimbursement_application::Entity::find()
+        .select_only()
+        .columns([Column::ApplicationId, Column::PartialMessage])
+        .filter(Column::HackathonId.eq(hackathon_id))
+        .filter(Column::ApplicationId.is_in(accepted))
+        .filter(Column::Status.eq(ReimbursementStatus::Partial))
+        .order_by_asc(Column::CategoryKey)
+        .into_tuple::<(Uuid, String)>()
+        .all(db)
+        .await?;
+    for (id, message) in requests {
+        messages.entry(id).or_default().push(message);
+    }
+    Ok(messages)
+}
+
 pub(crate) async fn enqueue(
     db: &DatabaseTransaction,
     hackathon_id: Uuid,
@@ -211,6 +246,7 @@ pub(crate) async fn enqueue(
         .await?
         .ok_or(ApiError::NotFound)?;
     let path = format!("hackathons/{}/apply/", event.slug);
+    let funding = partial_messages(db, hackathon_id, released).await?;
     for model in released {
         let template = match model.status {
             Some(ApplicationStatus::Accepted) => &settings.accepted,
@@ -228,7 +264,13 @@ pub(crate) async fn enqueue(
             .ok_or(ApiError::NotFound)?;
         let safe_name = event.name.replace(char::is_control, " ");
         let subject = template.subject.trim().replace("{hackathon}", &safe_name);
-        let message = template.message.trim().replace("{hackathon}", &event.name);
+        let mut message = template.message.trim().replace("{hackathon}", &event.name);
+        if let Some(offers) = funding.get(&model.id) {
+            for offer in offers {
+                message.push_str("\n\n");
+                message.push_str(offer.trim());
+            }
+        }
         let confirmation_deadline_label = model
             .confirmation_deadline
             .map(|deadline| {
