@@ -638,6 +638,70 @@ async fn failed_audit_insert_rolls_back_the_domain_change() -> anyhow::Result<()
 }
 
 #[tokio::test]
+async fn partial_reimbursement_preserves_history_and_amount_checks() -> anyhow::Result<()> {
+    use terrier_server::{
+        audit::Scope,
+        entities::{reimbursement_application, sea_orm_active_enums::ReimbursementStatus},
+    };
+    let database = TestDatabase::new().await?;
+    let db = &database.state.db;
+    Migrator::up(db, Some(15)).await?;
+    let f = DomainFixture::new(db).await?;
+    let scope = Scope::HackathonExclusive(f.hackathon);
+    let application = Uuid::new_v4();
+    let travel = Uuid::new_v4();
+    mutate(db, scope, format!(
+        "UPDATE hackathon SET reimbursement_categories='{{\"travel\":{{}},\"hotel\":{{}}}}' WHERE id='{1}';
+         INSERT INTO application(id,user_id,hackathon_id,data)
+             VALUES('{application}','{0}','{1}','{{}}');
+         INSERT INTO reimbursement_application(id,application_id,hackathon_id,category_key,status,data)
+             VALUES('{travel}','{application}','{1}','travel','pending','{{}}'),
+                   (gen_random_uuid(),'{application}','{1}','hotel','paid','{{}}')",
+        f.users[0], f.hackathon
+    ))
+    .await
+    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+
+    Migrator::up(db, None).await?;
+    let update = |fields: &str| {
+        mutate(
+            db,
+            scope,
+            format!("UPDATE reimbursement_application SET {fields} WHERE id='{travel}'"),
+        )
+    };
+    update("status='partial'")
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let request = reimbursement_application::Entity::find_by_id(travel)
+        .one(db)
+        .await?
+        .context("missing travel request")?;
+    assert_eq!(request.status, ReimbursementStatus::Partial);
+    let paid = scalar(
+        db,
+        "SELECT count(*) AS value FROM reimbursement_application
+         WHERE category_key='hotel' AND status='paid'",
+    )
+    .await?;
+    assert_eq!(paid, 1);
+
+    for fields in [
+        "status='approved'",
+        "approved_amount=10",
+        "currency='USD'",
+        "approved_amount=-1, currency='USD'",
+        "approved_amount=10, currency='usd'",
+    ] {
+        ensure!(update(fields).await.is_err(), "accepted {fields}");
+    }
+    update("status='approved', approved_amount=10, currency='USD'")
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    database.close().await
+}
+
+#[tokio::test]
 async fn decision_release_migration_marks_existing_decisions_released() -> anyhow::Result<()> {
     use terrier_server::audit::Scope;
     let database = TestDatabase::new().await?;

@@ -164,6 +164,8 @@ pub enum ReimbursementStatus {
     Denied,
     #[sea_orm(string_value = "withdrawn")]
     Withdrawn,
+    #[sea_orm(string_value = "partial")]
+    Partial,
 }
 #[derive(Debug, Clone, PartialEq, Eq, EnumIter, DeriveActiveEnum, Serialize, Deserialize)]
 #[sea_orm(rs_type = "String", db_type = "Enum", enum_name = "team_member_status")]
