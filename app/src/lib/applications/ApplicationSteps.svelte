@@ -10,6 +10,7 @@
 
   let {
     form,
+    name = "application",
     startAtReview = false,
     stepKey,
     answers = $bindable(),
@@ -26,6 +27,8 @@
     submit,
   }: {
     form: Form;
+    /** What the page calls the answers being submitted. */
+    name?: "application" | "response";
     startAtReview?: boolean;
     stepKey?: string;
     answers: Answers;
@@ -125,15 +128,15 @@
     </div>
     <p class="count desktop-count">Step {current + 1} of {reviewStep + 1}</p>
     <label class="mobile-navigation">
-      <span class="visually-hidden">Application section</span>
+      <span class="visually-hidden">Form section</span>
       <select value={current} onchange={(event) => void go(Number(event.currentTarget.value))}>
         {#each sections as section, index (index)}
           <option value={index}>{index + 1}. {section.title}{flagged[index] ? " (needs attention)" : ""}</option>
         {/each}
-        <option value={reviewStep}>{reviewStep + 1}. Review application</option>
+        <option value={reviewStep}>{reviewStep + 1}. Review {name}</option>
       </select>
     </label>
-    <nav aria-label="Application sections">
+    <nav aria-label="Form sections">
       <ol>
         {#each sections as section, index (index)}
           <li>
@@ -161,7 +164,7 @@
             onclick={() => go(reviewStep)}
           >
             <span class="number">{reviewStep + 1}</span>
-            <span>Review application</span>
+            <span>Review {name}</span>
           </button>
         </li>
       </ol>
@@ -190,7 +193,7 @@
         <p class="hint"><span class="mark" aria-hidden="true">*</span> Indicates required question</p>
       {/if}
     {:else}
-      <h2>Review your application</h2>
+      <h2>Review your {name}</h2>
       <p class="description">Make sure your answers are correct before submitting.</p>
       <ul class="review">
         {#each sections as section, index (index)}

@@ -18,6 +18,7 @@ mod m20261209_020000_hackathon_time_zone;
 mod m20261217_000000_lock_application_edits_on_decision;
 mod m20261218_012436_add_partial_reimbursement;
 mod m20261218_020427_add_partial_message;
+mod m20261218_200000_application_forms;
 
 pub struct Migrator;
 
@@ -42,6 +43,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261217_000000_lock_application_edits_on_decision::Migration),
             Box::new(m20261218_012436_add_partial_reimbursement::Migration),
             Box::new(m20261218_020427_add_partial_message::Migration),
+            Box::new(m20261218_200000_application_forms::Migration),
         ]
     }
 }

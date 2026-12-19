@@ -187,6 +187,9 @@ Business deletion deactivates persistent domain records. Session/token cleanup a
 | `POST /api/hackathons/{slug}/applications/{user_id}/files?field={field}` | Upload one multipart file for a configured file field; returns a file ID to place in the application answer | Authenticated applicant matching `user_id` while the application is editable |
 | `GET /api/hackathons/{slug}/applications/{user_id}/files/{file_id}` | Download an uploaded file as an attachment | Application owner; application managers/admins for files used by a submitted revision |
 | `PATCH /api/hackathons/{slug}/applications/{user_id}/status` | Set an allowed application status | Application managers or admins |
+| `GET /api/hackathons/{slug}/forms` | List the hackathon's other forms and the caller's responses | Authenticated users, limited to forms for their group; application managers/admins see all |
+
+The application routes act on a response to another form when given `?form={form_slug}`.
 
 The frontend selects the relevant Terrier user ID and requests `/api/users/{user_id}`, including for the signed-in user. The server derives the caller from the authenticated identity, checks profile visibility on reads, and restricts profile updates to the owner. Access to other users' profile fields remains [an open question](#question-registration-and-privacy).
 

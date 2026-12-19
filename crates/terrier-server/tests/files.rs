@@ -866,3 +866,99 @@ async fn cleanup_removes_only_old_unused_uploads() -> anyhow::Result<()> {
 
     app.close().await
 }
+
+#[tokio::test]
+async fn other_forms_use_their_own_upload_rules() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let hacker = app.login("hacker").await?;
+    let id = hackathon(&app, "receipts").await?;
+    let form = r#"{"forms":[{"slug":"receipts","title":"Receipts","kind":"information","audience":["applicants"],"file_fields":{"receipt":{}},"form_schema":{"sections":[{"title":"Receipts","rows":[[{"id":"receipt","label":"Receipt","type":"file","required":true}]]}]}}]}"#;
+    fixture(
+        &app,
+        Scope::HackathonExclusive(id),
+        format!("UPDATE hackathon SET data='{form}' WHERE id='{id}'"),
+    )
+    .await?;
+    let application = format!("/api/hackathons/receipts/applications/{}", hacker.user_id);
+    let response = format!("{application}?form=receipts");
+    save(
+        &app,
+        &hacker,
+        &application,
+        json!({"data": {}, "submit": true}),
+    )
+    .await?;
+
+    let field = "receipt&form=receipts";
+    let (status, error) = upload(
+        &app,
+        &hacker,
+        "receipts",
+        hacker.user_id,
+        field,
+        "r.pdf",
+        PDF,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        error["message"],
+        "Save your response before uploading files."
+    );
+    save(&app, &hacker, &response, json!({"data": {}})).await?;
+    let (status, _) = upload(
+        &app,
+        &hacker,
+        "receipts",
+        hacker.user_id,
+        "receipt",
+        "r.pdf",
+        PDF,
+    )
+    .await?;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "the application has no receipt question"
+    );
+    let (status, file) = upload(
+        &app,
+        &hacker,
+        "receipts",
+        hacker.user_id,
+        field,
+        "r.pdf",
+        PDF,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED, "{file}");
+    let (status, submitted) = save(
+        &app,
+        &hacker,
+        &response,
+        json!({"data": {"receipt": file["id"]}, "submit": true}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{submitted}");
+    assert_eq!(submitted["files"][0]["submitted"], true);
+
+    let download = |query: &str| {
+        Request::get(format!(
+            "{application}/files/{}{query}",
+            file["id"].as_str().unwrap_or_default()
+        ))
+    };
+    let found = app
+        .send(
+            hacker
+                .authorize(download("?form=receipts"))
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(found.status(), StatusCode::OK);
+    let missing = app
+        .send(hacker.authorize(download("")).body(Body::empty())?)
+        .await?;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    app.close().await
+}

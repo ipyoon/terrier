@@ -43,8 +43,10 @@ export function keepUnsaved(key: string, unsaved: Unsaved) {
   sessionStorage.setItem(key, JSON.stringify(unsaved));
 }
 
-export function unsavedKey(slug: string, userId: string) {
-  return `terrier:apply:${slug}:${userId}`;
+export function unsavedKey(slug: string, userId: string, formSlug?: string) {
+  const key = `terrier:apply:${slug}:${userId}`;
+
+  return formSlug === undefined ? key : `${key}:${formSlug}`;
 }
 
 /** Removes answers kept by {@link keepUnsaved} and merges them with `saved`, with a message saying what happened. */

@@ -17,13 +17,14 @@ use uuid::Uuid;
 
 use crate::{
     applications::{
-        applications_in, reviewer_status_filter, statement, submitted_form, with_applicant,
+        responses_in, reviewer_status_filter, statement, submitted_form, with_applicant,
     },
     audit::{Audit, Scope},
     auth::policy::{ApplicationAccess, Auth, ExportApplications},
     entities::{application, audit_event, sea_orm_active_enums as db_enum},
     error::ApiError,
     forms::{Field, FieldType, Form},
+    hackathon_forms::{self, FormQuery},
     state::AppState,
 };
 
@@ -51,7 +52,7 @@ struct ExportRequest {
 }
 
 #[utoipa::path(post, path = "/api/hackathons/{slug}/applications/export", tag = "applications",
-    params(("slug" = String, Path, description = "Hackathon slug")),
+    params(("slug" = String, Path, description = "Hackathon slug"), FormQuery),
     request_body = ExportRequest,
     responses((status = 200, content_type = "text/csv", body = String,
             description = "Submitted applications as CSV, oldest submission first"),
@@ -64,14 +65,19 @@ struct ExportRequest {
 async fn export_applications(
     auth: Auth<ExportApplications>,
     audit: Audit,
+    FormQuery { form: form_slug }: FormQuery,
     input: Result<Json<ExportRequest>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     let Json(input) =
         input.map_err(|_error| ApiError::BadRequest("Invalid JSON request.".into()))?;
     let hackathon = auth.data;
-    let form = Form::parse(&hackathon.application_schema).map_err(|errors| {
+    let schema = match &form_slug {
+        Some(slug) => hackathon_forms::find(&hackathon.data, slug)?.form_schema,
+        None => hackathon.application_schema,
+    };
+    let form = Form::parse(&schema).map_err(|errors| {
         ApiError::Internal(anyhow::anyhow!(
-            "hackathon {} has an invalid application form: {errors:?}",
+            "hackathon {} has an invalid form: {errors:?}",
             hackathon.id
         ))
     })?;
@@ -109,14 +115,22 @@ async fn export_applications(
         return Err(ApiError::Validation(errors));
     }
 
+    let source = form_slug.as_ref().map_or_else(
+        || "applicants".into(),
+        |slug| format!("{slug} form responses"),
+    );
     let reason = format!(
-        "Exported applicants as CSV with columns: name, email, status{}",
+        "Exported {source} as CSV with columns: name, email, status{}",
         columns
             .iter()
             .map(|column| format!(", {}", column.id))
             .collect::<String>()
     );
     let hackathon_id = hackathon.id;
+    let filename = form_slug.as_ref().map_or_else(
+        || format!("{}-applications.csv", hackathon.slug),
+        |slug| format!("{}-{slug}-responses.csv", hackathon.slug),
+    );
     let (rows, forms) = audit
         .write(Scope::Hackathon(hackathon_id), Some(&reason), |db| {
             Box::pin(async move {
@@ -127,7 +141,8 @@ async fn export_applications(
                     [hackathon_id.into()],
                 ))
                 .await?;
-                let mut query = applications_in(hackathon_id, ApplicationAccess::Manager);
+                let mut query =
+                    responses_in(hackathon_id, form_slug.as_deref(), ApplicationAccess::Manager);
                 if let Some(status) = status {
                     query = query.filter(reviewer_status_filter(status));
                 }
@@ -198,10 +213,7 @@ async fn export_applications(
             (CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
             (
                 CONTENT_DISPOSITION,
-                format!(
-                    "attachment; filename=\"{}-applications.csv\"",
-                    hackathon.slug
-                ),
+                format!("attachment; filename=\"{filename}\""),
             ),
         ],
         csv,

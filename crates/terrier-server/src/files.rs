@@ -28,8 +28,8 @@ use uuid::Uuid;
 
 use crate::{
     applications::{
-        applications_in, ensure_editable, ensure_submission_edits_allowed, open_hackathon,
-        statement,
+        answers_form, ensure_editable, ensure_submission_edits_allowed, open_rules, response_name,
+        responses_in, statement,
     },
     audit::{Audit, Scope},
     audited, audited_automatic,
@@ -39,6 +39,7 @@ use crate::{
     },
     entities::{application, hackathon},
     error::{ApiError, ErrorResponse},
+    hackathon_forms::{self, FormQuery},
     pdf,
     state::AppState,
     storage::Storage,
@@ -91,9 +92,14 @@ pub fn parse_file_fields(value: Value) -> Result<FileFields, ApiError> {
         .map_err(ApiError::Internal)
 }
 
-pub fn validate_file_fields(fields: &FileFields, errors: &mut BTreeMap<String, String>) {
+/// Checks upload rules. Error keys start with `prefix`, the path of `fields` in the request.
+pub fn validate_file_fields(
+    prefix: &str,
+    fields: &FileFields,
+    errors: &mut BTreeMap<String, String>,
+) {
     for (key, field) in fields {
-        let path = format!("settings.file_fields.{key}");
+        let path = format!("{prefix}.{key}");
         let valid_key = !key.is_empty()
             && key.len() <= 64
             && key
@@ -384,7 +390,7 @@ struct Upload {
     tag = "applications",
     params(("slug" = String, Path, description = "Hackathon slug"),
         ("user_id" = String, Path, description = "The signed-in user's Terrier UUID"),
-        UploadTarget),
+        UploadTarget, FormQuery),
     request_body(content = Upload, content_type = "multipart/form-data"),
     responses((status = 201, body = FileInfo),
         (status = 400, body = ErrorResponse),
@@ -399,6 +405,7 @@ async fn upload_file(
     audit: Audit,
     State(state): State<AppState>,
     Extension(storage): Extension<Storage>,
+    FormQuery { form }: FormQuery,
     target: Result<Query<UploadTarget>, QueryRejection>,
     multipart: Result<Multipart, MultipartRejection>,
 ) -> Result<(StatusCode, Json<FileInfo>), ApiError> {
@@ -412,29 +419,29 @@ async fn upload_file(
         has_role,
     } = auth.data;
     if !has_role {
-        return Err(no_application());
+        return Err(no_application(form.as_deref()));
     }
     let hackathon = hackathon::Entity::find_by_id(hackathon_id)
         .one(&state.db)
         .await?
         .ok_or(ApiError::NotFound)?;
-    let rule = parse_file_fields(hackathon.file_fields)?
+    let mut file_fields = match &form {
+        Some(slug) => hackathon_forms::find(&hackathon.data, slug)?.file_fields,
+        None => parse_file_fields(hackathon.file_fields)?,
+    };
+    let rule = file_fields
         .remove(&target.field)
-        .ok_or_else(|| {
-            field_error(
-                "field",
-                "This hackathon does not accept files for this field.",
-            )
-        })?;
+        .ok_or_else(|| field_error("field", "This form does not accept files for this field."))?;
     let max_bytes = u32::try_from(rule.max_bytes)
         .context("stored upload limit exceeds u32")
         .map_err(ApiError::Internal)?;
     let current = application::Entity::find()
         .filter(application::Column::UserId.eq(user_id))
         .filter(application::Column::HackathonId.eq(hackathon_id))
+        .filter(answers_form(form.as_deref()))
         .one(&state.db)
         .await?
-        .ok_or_else(no_application)?;
+        .ok_or_else(|| no_application(form.as_deref()))?;
     ensure_upload_room(&current)?;
     let (_slot, filename, body) = tokio::time::timeout(UPLOAD_TIMEOUT, async {
         let slot = UPLOAD_SLOTS
@@ -477,11 +484,12 @@ async fn upload_file(
         let current = application::Entity::find()
             .filter(application::Column::UserId.eq(user_id))
             .filter(application::Column::HackathonId.eq(hackathon_id))
+            .filter(answers_form(form.as_deref()))
             .lock_exclusive()
             .one(db)
             .await?
-            .ok_or_else(no_application)?;
-        let rules = open_hackathon(db, hackathon_id).await?;
+            .ok_or_else(|| no_application(form.as_deref()))?;
+        let rules = open_rules(db, hackathon_id, user_id, form.as_deref()).await?;
         ensure_editable(&current, rules.lock_application_edits_on_decision)?;
         ensure_submission_edits_allowed(&current, rules.allow_application_edits)?;
         ensure_upload_room(&current)?;
@@ -528,7 +536,7 @@ struct DownloadQuery {
     tag = "applications",
     params(("slug" = String, Path, description = "Hackathon slug"),
         ("user_id" = String, Path, description = "Applicant's Terrier user UUID"),
-        ("file_id" = String, Path, description = "File ID returned by the upload"), DownloadQuery),
+        ("file_id" = String, Path, description = "File ID returned by the upload"), DownloadQuery, FormQuery),
     responses((status = 200, description = "The file contents", content_type = "application/octet-stream"),
         (status = 400, body = ErrorResponse),
         (status = 401, body = ErrorResponse),
@@ -539,6 +547,7 @@ async fn download_file(
     auth: Auth<ReadApplicationFile>,
     State(state): State<AppState>,
     Extension(storage): Extension<Storage>,
+    FormQuery { form }: FormQuery,
     query: Result<Query<DownloadQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
     let Query(query) = query.map_err(|_| ApiError::BadRequest("Invalid file query.".into()))?;
@@ -546,7 +555,7 @@ async fn download_file(
     if target.access == ApplicationAccess::Organizer {
         return Err(ApiError::Forbidden);
     }
-    let model = applications_in(target.hackathon_id, target.access)
+    let model = responses_in(target.hackathon_id, form.as_deref(), target.access)
         .filter(application::Column::UserId.eq(target.applicant_id))
         .one(&state.db)
         .await?
@@ -588,8 +597,9 @@ fn ensure_upload_room(current: &application::Model) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn no_application() -> ApiError {
-    ApiError::Conflict("Save your application before uploading files.".into())
+fn no_application(form: Option<&str>) -> ApiError {
+    let name = response_name(form);
+    ApiError::Conflict(format!("Save your {name} before uploading files."))
 }
 
 fn field_error(field: &str, message: &str) -> ApiError {
@@ -722,7 +732,7 @@ mod tests {
         }))
         .unwrap();
         let mut errors = BTreeMap::new();
-        validate_file_fields(&fields, &mut errors);
+        validate_file_fields("settings.file_fields", &fields, &mut errors);
         assert_eq!(
             errors.keys().collect::<Vec<_>>(),
             [

@@ -11,6 +11,8 @@
   let {
     slug,
     userId,
+    formSlug,
+    takesDecisions = true,
     heading = "h1",
     confirmationDeadline,
     allowTravelRequests,
@@ -20,6 +22,10 @@
     /** Remount the component to show a different application. */
     slug: string;
     userId: string;
+    /** Shows the response to this form instead of the hackathon application. */
+    formSlug?: string;
+    /** Whether responses to the form are accepted, waitlisted or rejected. */
+    takesDecisions?: boolean;
     heading?: "h1" | "h2";
     /** The hackathon's fixed confirmation date, after which the server refuses new acceptances. */
     confirmationDeadline?: string | null;
@@ -47,7 +53,7 @@
 
     try {
       const { data, response } = await api.GET("/api/hackathons/{slug}/applications/{user_id}", {
-        params: { path: { slug, user_id: userId } },
+        params: { path: { slug, user_id: userId }, query: { form: formSlug } },
       });
 
       if (data) {
@@ -66,11 +72,13 @@
   const files = $derived(
     Object.fromEntries(
       (application?.files ?? []).map((file) => {
-        const href = `/api/hackathons/${encodeURIComponent(slug)}/applications/${userId}/files/${file.id}`;
+        const query = new URLSearchParams(formSlug === undefined ? {} : { form: formSlug });
+        const preview = new URLSearchParams([...query, ["preview", "true"]]);
+        const path = `/api/hackathons/${encodeURIComponent(slug)}/applications/${userId}/files/${file.id}`;
         return [file.id, {
           filename: file.filename,
-          href,
-          previewHref: file.content_type === "application/pdf" ? `${href}?preview=true` : undefined,
+          href: query.size > 0 ? `${path}?${query}` : path,
+          previewHref: file.content_type === "application/pdf" ? `${path}?${preview}` : undefined,
         } satisfies AttachedFile];
       }),
     ),
@@ -124,7 +132,7 @@
 
     try {
       const { data, error, response } = await api.PATCH("/api/hackathons/{slug}/applications/{user_id}/status", {
-        params: { path: { slug, user_id: userId } },
+        params: { path: { slug, user_id: userId }, query: { form: formSlug } },
         body: { status, version: current.version, reason: reason.trim() || null },
       });
 
@@ -202,8 +210,10 @@
   <dl>
     <dt>Email</dt>
     <dd>{application.applicant.email}</dd>
-    <dt>Status</dt>
-    <dd class="status">{application.status}</dd>
+    {#if takesDecisions}
+      <dt>Status</dt>
+      <dd class="status">{application.status}</dd>
+    {/if}
     {#if application.submitted_at}
       <dt>Submitted</dt>
       <dd>{formatTime(application.submitted_at)}</dd>
@@ -222,7 +232,7 @@
     {/if}
   </dl>
 
-  {#if application.can_manage}
+  {#if takesDecisions && application.can_manage}
     <section class="decision">
       <h2>Decision</h2>
       {#if locked}
@@ -250,11 +260,11 @@
     {/if}
   </section>
 
-  {#if application.can_manage && application.status !== "withdrawn"}
+  {#if formSlug === undefined && application.can_manage && application.status !== "withdrawn"}
     <TravelFunding {slug} {application} allowNew={allowTravelRequests} bind:busy={deciding} reload={load} />
   {/if}
 
-  {#if application.can_manage && !locked && application.status !== "withdrawn"}
+  {#if takesDecisions && application.can_manage && !locked && application.status !== "withdrawn"}
     <section class="decision decision-footer" aria-label="Application decision">
       <h2>Decision</h2>
       {@render decisionControls(application.status ?? null, "bottom")}

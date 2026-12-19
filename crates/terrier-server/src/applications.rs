@@ -13,8 +13,9 @@ use axum::{
 use sea_orm::{
     ActiveEnum, ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend,
     EntityTrait, FromQueryResult, JoinType, QueryFilter, QueryOrder, QuerySelect, RelationTrait,
-    Select, SelectTwo, Set, Statement, TryInsertResult, entity::prelude::DateTimeWithTimeZone,
-    sea_query::Expr,
+    Select, SelectTwo, Set, Statement, TryInsertResult,
+    entity::prelude::DateTimeWithTimeZone,
+    sea_query::{Expr, SimpleExpr},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -42,6 +43,7 @@ use crate::{
         visible_files,
     },
     forms::{Answer, FieldType, Form, VisibilityValue},
+    hackathon_forms::{self, FormKind, FormQuery},
     state::AppState,
 };
 
@@ -209,7 +211,7 @@ struct ApplicationFilter {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct SaveApplication {
-    /// Answers to the hackathon's application form, keyed by question `id`.
+    /// Answers to the form, keyed by question `id`.
     #[schema(value_type = BTreeMap<String, Answer>)]
     data: Value,
     /// `true` submits `data` as the next revision; `false` only saves the working copy.
@@ -221,12 +223,40 @@ struct SaveApplication {
     version: Option<i32>,
 }
 
+/// Matches responses to one of the hackathon's other forms, or applications when `form` is `None`.
+pub(crate) fn answers_form(form: Option<&str>) -> SimpleExpr {
+    match form {
+        Some(slug) => application::Column::FormSlug.eq(slug),
+        None => application::Column::FormSlug.is_null(),
+    }
+}
+
+/// What messages call a saved row.
+pub(crate) fn response_name(form: Option<&str>) -> &'static str {
+    if form.is_some() {
+        "response"
+    } else {
+        "application"
+    }
+}
+
+/// Applications to the hackathon. Responses to its other forms are separate; see [`responses_in`].
 pub(crate) fn applications_in(
     hackathon_id: Uuid,
     access: ApplicationAccess,
 ) -> Select<application::Entity> {
+    responses_in(hackathon_id, None, access)
+}
+
+/// Responses to one of the hackathon's other forms, or applications when `form` is `None`.
+pub(crate) fn responses_in(
+    hackathon_id: Uuid,
+    form: Option<&str>,
+    access: ApplicationAccess,
+) -> Select<application::Entity> {
     let query = application::Entity::find()
         .filter(application::Column::HackathonId.eq(hackathon_id))
+        .filter(answers_form(form))
         .filter(application::Column::IsActive.eq(true));
     match access {
         ApplicationAccess::Owner => query,
@@ -256,7 +286,7 @@ pub(crate) fn with_applicant(
 }
 
 #[utoipa::path(get, path = "/api/hackathons/{slug}/applications", tag = "applications",
-    params(("slug" = String, Path, description = "Hackathon slug"), ApplicationFilter),
+    params(("slug" = String, Path, description = "Hackathon slug"), ApplicationFilter, FormQuery),
     responses((status = 200, body = ApplicationList),
         (status = 400, body = crate::error::ErrorResponse),
         (status = 401, body = crate::error::ErrorResponse),
@@ -266,12 +296,16 @@ pub(crate) fn with_applicant(
 async fn list_applications(
     auth: Auth<ListApplications>,
     State(state): State<AppState>,
+    FormQuery { form }: FormQuery,
     filter: Result<Query<ApplicationFilter>, QueryRejection>,
 ) -> Result<Json<ApplicationList>, ApiError> {
     let Query(filter) =
         filter.map_err(|_error| ApiError::BadRequest("Invalid application filter.".into()))?;
     let (hackathon_id, access) = auth.data;
-    let mut query = applications_in(hackathon_id, access);
+    if let Some(slug) = &form {
+        hackathon_forms::load(&state.db, hackathon_id, slug).await?;
+    }
+    let mut query = responses_in(hackathon_id, form.as_deref(), access);
     if let Some(status) = filter.status {
         let status = db_enum::ApplicationStatus::try_from_value(&status)
             .map_err(|_error| ApiError::BadRequest("Unknown application status.".into()))?;
@@ -436,7 +470,7 @@ fn missing_applicant(user_id: Uuid) -> ApiError {
 
 #[utoipa::path(get, path = "/api/hackathons/{slug}/applications/{user_id}", tag = "applications",
     params(("slug" = String, Path, description = "Hackathon slug"),
-        ("user_id" = String, Path, description = "Applicant's Terrier user UUID")),
+        ("user_id" = String, Path, description = "Applicant's Terrier user UUID"), FormQuery),
     responses((status = 200, body = ApplicationDetail),
         (status = 400, body = crate::error::ErrorResponse),
         (status = 401, body = crate::error::ErrorResponse),
@@ -446,9 +480,10 @@ fn missing_applicant(user_id: Uuid) -> ApiError {
 async fn read_application(
     auth: Auth<ReadApplication>,
     State(state): State<AppState>,
+    FormQuery { form }: FormQuery,
 ) -> Result<Json<ApplicationDetail>, ApiError> {
     let target = auth.data;
-    let model = applications_in(target.hackathon_id, target.access)
+    let model = responses_in(target.hackathon_id, form.as_deref(), target.access)
         .filter(application::Column::UserId.eq(target.applicant_id))
         .one(&state.db)
         .await?
@@ -474,13 +509,20 @@ async fn read_application(
         && appears_pending(&model)
         && model.preliminary_status.is_some()
     {
-        hackathon::Entity::find_by_id(target.hackathon_id)
-            .select_only()
-            .column(hackathon::Column::LockApplicationEditsOnDecision)
-            .into_tuple::<bool>()
-            .one(&state.db)
-            .await?
-            .ok_or(ApiError::NotFound)?
+        match &form {
+            Some(slug) => {
+                hackathon_forms::load(&state.db, target.hackathon_id, slug)
+                    .await?
+                    .lock_edits_on_decision
+            }
+            None => hackathon::Entity::find_by_id(target.hackathon_id)
+                .select_only()
+                .column(hackathon::Column::LockApplicationEditsOnDecision)
+                .into_tuple::<bool>()
+                .one(&state.db)
+                .await?
+                .ok_or(ApiError::NotFound)?,
+        }
     } else {
         false
     };
@@ -507,7 +549,7 @@ pub(crate) fn submitted_form(audit_id: Uuid, after_data: Option<Value>) -> Resul
 
 #[utoipa::path(put, path = "/api/hackathons/{slug}/applications/{user_id}", tag = "applications",
     params(("slug" = String, Path, description = "Hackathon slug"),
-        ("user_id" = String, Path, description = "The signed-in user's Terrier UUID")),
+        ("user_id" = String, Path, description = "The signed-in user's Terrier UUID"), FormQuery),
     request_body = SaveApplication,
     responses((status = 200, body = Application),
         (status = 400, body = crate::error::ErrorResponse),
@@ -521,6 +563,7 @@ async fn save_application(
     auth: Auth<OwnApplication>,
     user: CurrentUser,
     audit: Audit,
+    FormQuery { form }: FormQuery,
     input: Result<Json<SaveApplication>, JsonRejection>,
 ) -> Result<Json<Application>, ApiError> {
     let Json(input) =
@@ -532,6 +575,10 @@ async fn save_application(
         )])));
     };
     let applicant = auth.data;
+    // Saving the application adds the applicant to the hackathon. Other forms are only for people already in it.
+    if form.is_some() && !applicant.has_role {
+        return Err(ApiError::Forbidden);
+    }
     let scope = if applicant.has_role {
         Scope::Hackathon(applicant.hackathon_id)
     } else {
@@ -543,6 +590,7 @@ async fn save_application(
             db,
             &applicant,
             &account,
+            form.as_deref(),
             answers,
             input.submit,
             input.version,
@@ -564,7 +612,7 @@ struct WithdrawApplication {
 
 #[utoipa::path(post, path = "/api/hackathons/{slug}/applications/{user_id}/withdraw", tag = "applications",
     params(("slug" = String, Path, description = "Hackathon slug"),
-        ("user_id" = String, Path, description = "The signed-in user's Terrier UUID")),
+        ("user_id" = String, Path, description = "The signed-in user's Terrier UUID"), FormQuery),
     request_body = WithdrawApplication,
     responses((status = 200, body = Application),
         (status = 400, body = crate::error::ErrorResponse),
@@ -577,15 +625,18 @@ async fn withdraw_application(
     auth: Auth<OwnApplication>,
     user: CurrentUser,
     audit: Audit,
+    FormQuery { form }: FormQuery,
     input: Result<Json<WithdrawApplication>, JsonRejection>,
 ) -> Result<Json<Application>, ApiError> {
     let Json(input) =
         input.map_err(|_error| ApiError::BadRequest("Invalid JSON request.".into()))?;
     let applicant = auth.data;
     let saved = audited!(audit, Scope::Hackathon(applicant.hackathon_id), |db| {
+        ensure_takes_decisions(db, applicant.hackathon_id, form.as_deref()).await?;
         let current = application::Entity::find()
             .filter(application::Column::UserId.eq(applicant.user_id))
             .filter(application::Column::HackathonId.eq(applicant.hackathon_id))
+            .filter(answers_form(form.as_deref()))
             .filter(application::Column::IsActive.eq(true))
             .lock_exclusive()
             .one(db)
@@ -598,9 +649,10 @@ async fn withdraw_application(
             return Err(ApiError::Conflict(STALE.into()));
         }
         if !appears_pending(&current) {
-            return Err(ApiError::Conflict(
-                "Only applications under review can be withdrawn.".into(),
-            ));
+            let name = response_name(form.as_deref());
+            return Err(ApiError::Conflict(format!(
+                "Only {name}s under review can be withdrawn."
+            )));
         }
 
         let mut change = application::ActiveModel::from(current);
@@ -716,6 +768,7 @@ async fn write_application(
     db: &DatabaseTransaction,
     applicant: &Applicant,
     account: &user::Model,
+    form_slug: Option<&str>,
     mut answers: Map<String, Value>,
     submit: bool,
     version: Option<i32>,
@@ -743,7 +796,7 @@ async fn write_application(
     if !role.is_active {
         return Err(ApiError::Forbidden);
     }
-    if role.role != HackathonRole::Hacker {
+    if form_slug.is_none() && role.role != HackathonRole::Hacker {
         return Err(ApiError::Conflict(
             "Your account has a different role in this hackathon.".into(),
         ));
@@ -752,17 +805,18 @@ async fn write_application(
     let existing = application::Entity::find()
         .filter(application::Column::UserId.eq(user_id))
         .filter(application::Column::HackathonId.eq(hackathon_id))
+        .filter(answers_form(form_slug))
         .lock_exclusive()
         .one(db)
         .await?;
 
-    let OpenHackathon {
+    let OpenForm {
         file_fields,
         form,
         now,
         allow_application_edits,
         lock_application_edits_on_decision,
-    } = open_hackathon(db, hackathon_id).await?;
+    } = open_rules(db, hackathon_id, user_id, form_slug).await?;
     form.apply_identity(&mut answers, account);
 
     let submitted = submit.then(|| form.submission_answers(&answers));
@@ -809,11 +863,13 @@ async fn write_application(
             data: Set(Value::Object(submitted.unwrap_or_default())),
             draft_data: Set(data),
             submitted_at: Set(submit.then_some(now)),
+            form_slug: Set(form_slug.map(str::to_owned)),
             ..Default::default()
         })
         .on_conflict_do_nothing_on([
             application::Column::UserId,
             application::Column::HackathonId,
+            application::Column::FormSlug,
         ])
         .exec_with_returning(db)
         .await?;
@@ -864,17 +920,18 @@ pub(crate) fn ensure_editable(
     current: &application::Model,
     lock_on_decision: bool,
 ) -> Result<(), ApiError> {
+    let name = response_name(current.form_slug.as_deref());
     if !current.is_active {
-        return Err(ApiError::Conflict(
-            "This application was deactivated. Contact the organizers.".into(),
-        ));
+        return Err(ApiError::Conflict(format!(
+            "This {name} was deactivated. Contact the organizers."
+        )));
     }
     if (current.status.is_some() && !appears_pending(current))
         || (lock_on_decision && current.preliminary_status.is_some())
     {
-        return Err(ApiError::Conflict(
-            "This application can no longer be edited.".into(),
-        ));
+        return Err(ApiError::Conflict(format!(
+            "This {name} can no longer be edited."
+        )));
     }
     Ok(())
 }
@@ -884,15 +941,20 @@ pub(crate) fn ensure_submission_edits_allowed(
     allowed: bool,
 ) -> Result<(), ApiError> {
     if !allowed && current.submitted_at.is_some() {
-        return Err(ApiError::Conflict(
-            "This hackathon does not allow edits after submission.".into(),
-        ));
+        let owner = if current.form_slug.is_some() {
+            "form"
+        } else {
+            "hackathon"
+        };
+        return Err(ApiError::Conflict(format!(
+            "This {owner} does not allow edits after submission."
+        )));
     }
     Ok(())
 }
 
-/// The application rules of a hackathon that is accepting applications.
-pub(crate) struct OpenHackathon {
+/// The rules of a form that is accepting answers.
+pub(crate) struct OpenForm {
     pub file_fields: FileFields,
     pub form: Form,
     pub allow_application_edits: bool,
@@ -911,11 +973,69 @@ struct StoredRules {
     application_schema: Value,
 }
 
-/// Returns the hackathon's application rules while applications are open.
-pub(crate) async fn open_hackathon(
+#[derive(FromQueryResult)]
+struct StoredForms {
+    now: DateTimeWithTimeZone,
+    data: Value,
+}
+
+/// Returns a form's rules while `user_id` may fill it in. `None` is the hackathon application.
+pub(crate) async fn open_rules(
     db: &DatabaseTransaction,
     hackathon_id: Uuid,
-) -> Result<OpenHackathon, ApiError> {
+    user_id: Uuid,
+    form_slug: Option<&str>,
+) -> Result<OpenForm, ApiError> {
+    let Some(slug) = form_slug else {
+        return open_hackathon(db, hackathon_id).await;
+    };
+    let stored = hackathon::Entity::find_by_id(hackathon_id)
+        .filter(hackathon::Column::IsActive.eq(true))
+        .select_only()
+        .column(hackathon::Column::Data)
+        .expr_as(Expr::cust("statement_timestamp()"), "now")
+        .into_model::<StoredForms>()
+        .one(db)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    let settings = hackathon_forms::find(&stored.data, slug)?;
+    if !settings.invites(&hackathon_forms::groups(db, user_id, hackathon_id).await?) {
+        return Err(ApiError::Forbidden);
+    }
+    settings.ensure_open(stored.now)?;
+    Ok(OpenForm {
+        form: stored_form(hackathon_id, &settings.form_schema, &settings.file_fields)?,
+        file_fields: settings.file_fields,
+        now: stored.now,
+        allow_application_edits: settings.allow_edits,
+        lock_application_edits_on_decision: settings.lock_edits_on_decision,
+    })
+}
+
+/// Parses a saved form, which was checked when organizers saved it.
+fn stored_form(
+    hackathon_id: Uuid,
+    schema: &Value,
+    file_fields: &FileFields,
+) -> Result<Form, ApiError> {
+    let invalid = |errors: BTreeMap<String, String>| {
+        ApiError::Internal(anyhow::anyhow!(
+            "hackathon {hackathon_id} has an invalid form: {errors:?}"
+        ))
+    };
+    let form = Form::parse(schema).map_err(invalid)?;
+    let errors = form.check_file_questions(file_fields);
+    if !errors.is_empty() {
+        return Err(invalid(errors));
+    }
+    Ok(form)
+}
+
+/// Returns the hackathon's application rules while applications are open.
+async fn open_hackathon(
+    db: &DatabaseTransaction,
+    hackathon_id: Uuid,
+) -> Result<OpenForm, ApiError> {
     let stored = hackathon::Entity::find_by_id(hackathon_id)
         .filter(hackathon::Column::IsActive.eq(true))
         .select_only()
@@ -934,24 +1054,31 @@ pub(crate) async fn open_hackathon(
             "The application deadline has passed.".into(),
         ));
     }
-    let invalid = |errors: BTreeMap<String, String>| {
-        ApiError::Internal(anyhow::anyhow!(
-            "hackathon {hackathon_id} has an invalid application form: {errors:?}"
-        ))
-    };
-    let form = Form::parse(&stored.application_schema).map_err(invalid)?;
     let file_fields = parse_file_fields(stored.file_fields)?;
-    let errors = form.check_file_questions(&file_fields);
-    if !errors.is_empty() {
-        return Err(invalid(errors));
-    }
-    Ok(OpenHackathon {
+    Ok(OpenForm {
+        form: stored_form(hackathon_id, &stored.application_schema, &file_fields)?,
         file_fields,
-        form,
         now: stored.now,
         allow_application_edits: stored.allow_application_edits,
         lock_application_edits_on_decision: stored.lock_application_edits_on_decision,
     })
+}
+
+/// Responses to information forms have no decision to make, release or withdraw from.
+async fn ensure_takes_decisions(
+    db: &DatabaseTransaction,
+    hackathon_id: Uuid,
+    form: Option<&str>,
+) -> Result<(), ApiError> {
+    if let Some(slug) = form
+        && hackathon_forms::load(db, hackathon_id, slug).await?.kind == FormKind::Information
+    {
+        return Err(ApiError::Conflict(
+            "This form only collects answers, so its responses aren't accepted, rejected or withdrawn."
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 /// An application manager's decision on a submitted application.
@@ -1003,7 +1130,7 @@ fn parse_decision(
     description = "Records a preliminary decision, which the applicant sees once it is released. \
         A change to a released decision is shown to the applicant immediately.",
     params(("slug" = String, Path, description = "Hackathon slug"),
-        ("user_id" = String, Path, description = "Applicant's Terrier user UUID")),
+        ("user_id" = String, Path, description = "Applicant's Terrier user UUID"), FormQuery),
     request_body = Decision,
     responses((status = 200, body = Application),
         (status = 400, body = crate::error::ErrorResponse),
@@ -1016,6 +1143,7 @@ fn parse_decision(
 async fn decide_application(
     auth: Auth<DecideApplication>,
     audit: Audit,
+    FormQuery { form }: FormQuery,
     input: Result<Json<Decision>, JsonRejection>,
 ) -> Result<Json<Application>, ApiError> {
     let Json(input) =
@@ -1027,7 +1155,9 @@ async fn decide_application(
     let (saved, applicant) = audit
         .write(scope, reason.as_deref(), |db| {
             Box::pin(async move {
-                let saved = decide(db, &decider, status, input.version, recorded).await?;
+                let form = form.as_deref();
+                ensure_takes_decisions(db, decider.hackathon_id, form).await?;
+                let saved = decide(db, &decider, form, status, input.version, recorded).await?;
                 let applicant = user::Entity::find_by_id(saved.user_id)
                     .one(db)
                     .await?
@@ -1068,7 +1198,7 @@ struct BulkDecision {
 #[utoipa::path(post, path = "/api/hackathons/{slug}/applications/decisions", tag = "applications",
     description = "Records the same decision for several applications at once, as the single \
         decision endpoint does. Nothing changes if any application can't be decided.",
-    params(("slug" = String, Path, description = "Hackathon slug")),
+    params(("slug" = String, Path, description = "Hackathon slug"), FormQuery),
     request_body = BulkDecision,
     responses((status = 200, body = ApplicationList),
         (status = 400, body = crate::error::ErrorResponse),
@@ -1081,6 +1211,7 @@ struct BulkDecision {
 async fn decide_applications(
     auth: Auth<ManageApplications>,
     audit: Audit,
+    FormQuery { form }: FormQuery,
     input: Result<Json<BulkDecision>, JsonRejection>,
 ) -> Result<Json<ApplicationList>, ApiError> {
     let Json(input) =
@@ -1104,6 +1235,8 @@ async fn decide_applications(
             reason.as_deref(),
             |db| {
                 Box::pin(async move {
+                    let form = form.as_deref();
+                    ensure_takes_decisions(db, manager.hackathon_id, form).await?;
                     let applicants = applicants(db, user_ids).await?;
                     let mut decided = Vec::with_capacity(targets.len());
                     for (applicant_id, version) in targets {
@@ -1112,11 +1245,16 @@ async fn decide_applications(
                             applicant_id,
                             decider_id: manager.manager_id,
                         };
-                        let saved = decide(db, &decider, status.clone(), version, recorded.clone())
-                            .await
-                            .map_err(|error| {
-                                naming_applicant(error, applicants.get(&applicant_id))
-                            })?;
+                        let saved = decide(
+                            db,
+                            &decider,
+                            form,
+                            status.clone(),
+                            version,
+                            recorded.clone(),
+                        )
+                        .await
+                        .map_err(|error| naming_applicant(error, applicants.get(&applicant_id)))?;
                         decided.push(saved);
                     }
                     list_views(db, decided, ApplicationAccess::Manager).await
@@ -1138,7 +1276,7 @@ struct ReleaseDecisions {
 #[utoipa::path(post, path = "/api/hackathons/{slug}/applications/release", tag = "applications",
     description = "Shows the selected applicants their preliminary decisions and starts the \
         confirmation deadline for acceptances. Returns the applications released by this request.",
-    params(("slug" = String, Path, description = "Hackathon slug")),
+    params(("slug" = String, Path, description = "Hackathon slug"), FormQuery),
     request_body = ReleaseDecisions,
     responses((status = 200, body = ApplicationList),
         (status = 400, body = crate::error::ErrorResponse),
@@ -1151,15 +1289,16 @@ struct ReleaseDecisions {
 async fn release_decisions(
     auth: Auth<ManageApplications>,
     audit: Audit,
+    target: FormQuery,
     input: Result<Json<ReleaseDecisions>, JsonRejection>,
 ) -> Result<Json<ApplicationList>, ApiError> {
-    release_confirmed(auth, audit, input, false).await
+    release_confirmed(auth, audit, target, input, false).await
 }
 
 #[utoipa::path(post, path = "/api/hackathons/{slug}/applications/release-all", tag = "applications",
     description = "Shows every applicant with a preliminary decision their decision and starts the \
         confirmation deadline for acceptances. Returns the applications released by this request.",
-    params(("slug" = String, Path, description = "Hackathon slug")),
+    params(("slug" = String, Path, description = "Hackathon slug"), FormQuery),
     request_body = ReleaseDecisions,
     responses((status = 200, body = ApplicationList),
         (status = 400, body = crate::error::ErrorResponse),
@@ -1171,14 +1310,16 @@ async fn release_decisions(
 async fn release_all_decisions(
     auth: Auth<ManageApplications>,
     audit: Audit,
+    target: FormQuery,
     input: Result<Json<ReleaseDecisions>, JsonRejection>,
 ) -> Result<Json<ApplicationList>, ApiError> {
-    release_confirmed(auth, audit, input, true).await
+    release_confirmed(auth, audit, target, input, true).await
 }
 
 async fn release_confirmed(
     auth: Auth<ManageApplications>,
     audit: Audit,
+    FormQuery { form }: FormQuery,
     input: Result<Json<ReleaseDecisions>, JsonRejection>,
     all: bool,
 ) -> Result<Json<ApplicationList>, ApiError> {
@@ -1196,8 +1337,13 @@ async fn release_confirmed(
     let versions: HashMap<_, _> = targets.into_iter().collect();
     let hackathon_id = auth.data.hackathon_id;
     let list = audited!(audit, Scope::HackathonExclusive(hackathon_id), |db| {
-        let released = release(db, hackathon_id, &versions, all).await?;
-        crate::decision_email::enqueue(db, hackathon_id, &released).await?;
+        let form = form.as_deref();
+        ensure_takes_decisions(db, hackathon_id, form).await?;
+        let released = release(db, hackathon_id, form, &versions, all).await?;
+        // Decision email templates describe admission to the hackathon.
+        if form.is_none() {
+            crate::decision_email::enqueue(db, hackathon_id, &released).await?;
+        }
         list_views(db, released, ApplicationAccess::Manager).await
     })
     .await?;
@@ -1267,13 +1413,14 @@ async fn confirmation_rules(
         .ok_or(ApiError::NotFound)
 }
 
-/// Shows `status` to the applicant now, giving an acceptance its confirmation deadline.
+/// Shows `status` to the applicant now. Accepted applications also get a confirmation deadline; other forms don't offer a place at the hackathon.
 fn show_decision(
     change: &mut application::ActiveModel,
+    form: Option<&str>,
     status: &db_enum::ApplicationStatus,
     rules: &ConfirmationRules,
 ) -> Result<(), ApiError> {
-    if *status == db_enum::ApplicationStatus::Accepted {
+    if form.is_none() && *status == db_enum::ApplicationStatus::Accepted {
         if rules
             .confirmation_deadline
             .is_some_and(|deadline| deadline <= rules.now)
@@ -1301,13 +1448,14 @@ const DECISION_STALE: &str =
 async fn decide(
     db: &DatabaseTransaction,
     decider: &Decider,
+    form: Option<&str>,
     status: db_enum::ApplicationStatus,
     version: i32,
     reason: Option<String>,
 ) -> Result<application::Model, ApiError> {
     use db_enum::{ApplicationStatus, AttendanceStatus};
 
-    let current = applications_in(decider.hackathon_id, ApplicationAccess::Manager)
+    let current = responses_in(decider.hackathon_id, form, ApplicationAccess::Manager)
         .filter(application::Column::UserId.eq(decider.applicant_id))
         .lock_exclusive()
         .one(db)
@@ -1361,10 +1509,11 @@ async fn decide(
 async fn release(
     db: &DatabaseTransaction,
     hackathon_id: Uuid,
+    form: Option<&str>,
     versions: &HashMap<Uuid, i32>,
     all: bool,
 ) -> Result<Vec<application::Model>, ApiError> {
-    let applications = applications_in(hackathon_id, ApplicationAccess::Manager);
+    let applications = responses_in(hackathon_id, form, ApplicationAccess::Manager);
     let query = if all {
         applications.filter(application::Column::PreliminaryStatus.is_not_null())
     } else {
@@ -1403,7 +1552,7 @@ async fn release(
             ));
         }
         let mut change = application::ActiveModel::from(model);
-        show_decision(&mut change, &status, &rules)?;
+        show_decision(&mut change, form, &status, &rules)?;
         released.push(change.update(db).await?);
     }
     Ok(released)
@@ -1442,6 +1591,7 @@ mod tests {
             is_active: true,
             version: 1,
             attachments: Value::Array(Vec::new()),
+            form_slug: None,
         })
     }
 
