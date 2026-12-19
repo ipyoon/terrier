@@ -3,8 +3,13 @@
 import type { FileFields, Form } from "./form-editor";
 
 export type PreviewMessage =
-  // Editor -> preview: the current, possibly unsaved, form.
-  | { type: "draft"; form: Form; fileRules: FileFields }
+  // Editor -> preview: the current, possibly unsaved, form. The application form has no settings of its own.
+  | {
+      type: "draft";
+      form: Form;
+      fileRules: FileFields;
+      settings?: { title: string; description: string };
+    }
   // Preview -> editor: a newly opened preview asks for the current draft.
   | { type: "hello" }
   // Editor -> preview: the editor page closed; keep showing the last draft.

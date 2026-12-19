@@ -13,8 +13,8 @@
   let { data }: PageProps = $props();
   const { hackathon, other } = untrack(() => data);
   const schema = other?.form_schema ?? hackathon.settings.application_schema;
-  const title = other?.title ?? `Apply to ${hackathon.settings.name}`;
-  const description = other ? other.description : hackathon.settings.description;
+  let title = $state(other?.title ?? `Apply to ${hackathon.settings.name}`);
+  let description = $state(other ? other.description : hackathon.settings.description);
   const name = other ? "response" : "application";
 
   let form = $state(structuredClone(schema));
@@ -38,6 +38,7 @@
       if (message.type === "draft") {
         form = message.form;
         fileRules = message.fileRules;
+        if (message.settings) ({ title, description } = message.settings);
         source = "live";
       } else if (message.type === "closed") {
         source = "editor-closed";
@@ -55,7 +56,7 @@
 </script>
 
 <svelte:head>
-  <title>Preview: {other?.title ?? `${hackathon.settings.name} application`}</title>
+  <title>Preview: {other ? title : `${hackathon.settings.name} application`}</title>
 </svelte:head>
 
 <div>

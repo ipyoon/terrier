@@ -18,7 +18,8 @@
     return new Promise((resolve) => {
       document.startViewTransition(async () => {
         resolve();
-        await navigation.complete;
+        // Rejects only when another click replaces this navigation, which starts its own.
+        await navigation.complete.catch(() => undefined);
       });
     });
   });
@@ -54,6 +55,7 @@
     font-family: var(--font-heading);
     line-height: 1.2;
     letter-spacing: -0.01em;
+    overflow-wrap: break-word;
     text-wrap: balance;
   }
 

@@ -3,7 +3,7 @@
 <script lang="ts" module>
   import type { FileFields, Form } from "./form-editor";
 
-  export type FormDraft = { form: Form; fileRules: FileFields };
+  export type FormDraft = { form: Form; fileRules: FileFields; settings?: { title: string; description: string } };
 
   export type Problem = {
     status: number;
@@ -168,10 +168,9 @@
     };
   });
 
-  // $state.snapshot reads every question, so any edit re-sends them.
+  // $state.snapshot reads the whole draft, so any edit re-sends it.
   function sendDraft() {
-    const { form, fileRules } = draft;
-    const snapshot = $state.snapshot({ form, fileRules }) as FormDraft;
+    const snapshot = $state.snapshot(draft) as FormDraft;
     channel?.send({ type: "draft", ...snapshot });
   }
 
