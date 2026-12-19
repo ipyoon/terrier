@@ -524,8 +524,6 @@
     ></div>
 {/if}
 
-<h1>Application Form Editor</h1>
-
 {#if movingQuestionId}
     <div class="move-controls">
         <p role="status">Moving <strong>{itemName(movingQuestion)}</strong></p>

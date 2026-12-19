@@ -32,6 +32,8 @@ pub struct Model {
     #[sea_orm(column_type = "JsonBinary")]
     pub attachments: Json,
     pub preliminary_status: Option<ApplicationStatus>,
+    #[sea_orm(column_type = "Text", nullable)]
+    pub form_slug: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

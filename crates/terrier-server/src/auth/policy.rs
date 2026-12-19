@@ -319,6 +319,7 @@ impl Policy<AppState> for BrowseDirectory {
         application::Entity::find()
             .filter(application::Column::UserId.eq(user.user().id))
             .filter(application::Column::HackathonId.eq(hackathon.id))
+            .filter(application::Column::FormSlug.is_null())
             .filter(application::Column::IsActive.eq(true))
             .filter(application::Column::Status.eq(ApplicationStatus::Accepted))
             .filter(application::Column::AttendanceStatus.eq(AttendanceStatus::Confirmed))
@@ -326,6 +327,39 @@ impl Policy<AppState> for BrowseDirectory {
             .await?
             .ok_or(ApiError::Forbidden)?;
         Ok(hackathon)
+    }
+}
+
+pub struct FormViewer {
+    pub hackathon: hackathon::Model,
+    pub user_id: Uuid,
+    pub can_edit: bool,
+}
+
+/// Any signed-in user may list a hackathon's forms. The handler limits which ones they see.
+pub struct ListForms;
+
+impl Policy<AppState> for ListForms {
+    type Output = FormViewer;
+    type Error = ApiError;
+
+    async fn check(parts: &mut Parts, state: &AppState) -> Result<Self::Output, Self::Error> {
+        let user = CurrentUser::from_request_parts(parts, state).await?;
+        let Path(slug) = Path::<String>::from_request_parts(parts, state)
+            .await
+            .map_err(|_error| ApiError::BadRequest("Invalid hackathon.".into()))?;
+        let hackathon = active_hackathon(&state.db, &slug).await?;
+        let user_id = user.user().id;
+        let can_edit = match hackathon_access(&state.db, user_id, hackathon.id).await {
+            Ok(_) => true,
+            Err(ApiError::Forbidden) => false,
+            Err(error) => return Err(error),
+        };
+        Ok(FormViewer {
+            hackathon,
+            user_id,
+            can_edit,
+        })
     }
 }
 
@@ -379,7 +413,7 @@ impl Policy<AppState> for InstanceAdmin {
 pub enum HackathonAccess {
     /// Full control: every setting, plus deactivating the hackathon.
     Admin,
-    /// May edit the application form and its upload rules, nothing else.
+    /// May edit the application form, its upload rules and the other forms, nothing else.
     ApplicationManager,
 }
 

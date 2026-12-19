@@ -1,5 +1,6 @@
 import { error, redirect } from "@sveltejs/kit";
 import { api } from "$lib/api/client";
+import { listForms } from "$lib/applications/forms";
 
 export async function requireOrganizer(url: URL, slug?: string) {
   const { response } =
@@ -47,4 +48,30 @@ export async function loadOrganizerHackathon(slug: string) {
   }
 
   return { hackathon: data };
+}
+
+/** Loads the hackathon's other forms, which include unopened ones for people who can edit them. */
+export async function loadOrganizerForms(slug: string) {
+  const { data, response } = await listForms(slug);
+
+  if (!data) {
+    if (response.status === 404) throwMissingHackathon();
+    error(response.status, "Couldn't load this hackathon's forms");
+  }
+
+  return data;
+}
+
+export async function loadOrganizerForm(slug: string, formSlug: string) {
+  const list = await loadOrganizerForms(slug);
+  const form = list.forms.find((listed) => listed.slug === formSlug);
+
+  if (!form) {
+    error(404, {
+      message: "Form not found",
+      detail: "It may have been deleted, or your account may not have access to it.",
+    });
+  }
+
+  return { form, list };
 }

@@ -2,8 +2,8 @@ use axum::Router;
 use utoipa::{OpenApi, openapi};
 
 use crate::{
-    applications, decision_email, directory, exports, files, hackathons, organizers, profile,
-    state::AppState,
+    applications, decision_email, directory, exports, files, hackathon_forms, hackathons,
+    organizers, profile, state::AppState,
 };
 
 pub fn routes() -> (Router<AppState>, openapi::OpenApi) {
@@ -21,6 +21,10 @@ pub fn routes() -> (Router<AppState>, openapi::OpenApi) {
         (organizers::routes(), organizers::OrganizerApiDoc::openapi()),
         (directory::routes(), directory::DirectoryApiDoc::openapi()),
         (hackathons::routes(), hackathons::HackathonApiDoc::openapi()),
+        (
+            hackathon_forms::routes(),
+            hackathon_forms::HackathonFormsApiDoc::openapi(),
+        ),
         (files::routes(), files::FilesApiDoc::openapi()),
     ]
     .into_iter()

@@ -5,14 +5,16 @@ import type { Session } from "$lib/auth";
 import { canonicalAnswers, merge, restoreRemovedAnswers } from "$lib/forms/answers";
 import { applyIdentity } from "$lib/forms/form";
 import type { Answers } from "$lib/forms/types";
+import { fillableForm, isEditable, type ListedForm } from "./forms";
 import { answerErrors, fetchApplication, OFFLINE } from "./requests";
 import { keepUnsaved, restoreUnsaved, unsavedKey } from "./unsaved";
 
 type Schemas = components["schemas"];
 
-/** One applicant's application to one hackathon: the answers on the page, autosaving, and submitting. */
+/** One person's answers to a hackathon's application or other form, with autosaving and submitting. */
 export class ApplicationEditor {
   hackathon: Schemas["Hackathon"];
+  other: ListedForm | null;
   application = $state<Schemas["Application"] | null>(null);
   answers = $state<Answers>({});
   signedOut = $state(false);
@@ -25,15 +27,9 @@ export class ApplicationEditor {
   now = $state(Date.now());
   /** Each message is shown until its question's answer changes. */
   errors = $state<Record<string, { message: string; answer: string }>>({});
-
+  form = $derived.by(() => fillableForm(this.hackathon.settings, this.other));
   status = $derived(this.application?.status ?? null);
-  get editable() {
-    const { allow_application_edits, application_deadline } = this.hackathon.settings;
-    const { edits_locked: locked } = this.application ?? {};
-    const open = Date.parse(application_deadline) > this.now;
-    const canEdit = this.status === "pending" && allow_application_edits !== false;
-    return open && (this.status === null || (canEdit && locked !== true));
-  }
+  editable = $derived.by(() => isEditable(this.form, this.application, this.now));
 
   readonly slug: string;
   readonly session: Session;
@@ -48,11 +44,13 @@ export class ApplicationEditor {
     session: Session,
     hackathon: Schemas["Hackathon"],
     application: Schemas["Application"] | null,
+    other: ListedForm | null = null,
   ) {
     this.slug = slug;
     this.session = session;
-    this.#unsavedKey = unsavedKey(slug, session.user.id);
+    this.#unsavedKey = unsavedKey(slug, session.user.id, other?.slug);
     this.hackathon = $state.raw(hackathon);
+    this.other = $state.raw(other);
     this.application = application;
     this.#base = $state.snapshot(application?.draft_data ?? {});
     this.answers = $state.snapshot(this.#base);
@@ -65,7 +63,7 @@ export class ApplicationEditor {
     this.answers = $state.snapshot(restored.answers);
     this.info = restored.info;
     this.#restoreRemovedAnswers();
-    applyIdentity(this.hackathon.settings.application_schema, this.answers, this.session.user);
+    applyIdentity(this.form.schema, this.answers, this.session.user);
   }
 
   /** Saves shortly after the answers change. Run it in an effect, which reruns it on every change. */
@@ -119,7 +117,7 @@ export class ApplicationEditor {
 
   /** Puts back the saved answer to each removed question, since the server keeps only unchanged ones. */
   #restoreRemovedAnswers() {
-    const form = this.hackathon.settings.application_schema;
+    const form = this.form.schema;
     const restored = restoreRemovedAnswers($state.snapshot(this.answers), this.#base, form);
 
     if (restored.removed.length === 0) {
@@ -144,6 +142,7 @@ export class ApplicationEditor {
 
     const body = $state.snapshot(this.answers);
     const unchanged = canonicalAnswers(body) === canonicalAnswers(this.#base);
+    const path = { slug: this.slug, user_id: this.session.user.id };
 
     if (!asSubmission && this.application && unchanged && this.saveState !== "failed") {
       this.saveState = "saved";
@@ -155,7 +154,7 @@ export class ApplicationEditor {
 
     try {
       const result = await api.PUT("/api/hackathons/{slug}/applications/{user_id}", {
-        params: { path: { slug: this.slug, user_id: this.session.user.id } },
+        params: { path, query: { form: this.other?.slug } },
         body: { data: body, submit: asSubmission, version: this.application?.version },
       });
 
@@ -203,7 +202,7 @@ export class ApplicationEditor {
         this.saveState = "failed";
       } else if (asSubmission) {
         this.submitNotice =
-          "This application changed in another tab or window. Review your answers and submit again.";
+          "Your answers changed in another tab or window. Review them and submit again.";
       }
     } else if (httpStatus === 422) {
       await this.#invalid(error, sent, asSubmission);
@@ -260,7 +259,7 @@ export class ApplicationEditor {
       return false;
     }
 
-    const latest = await fetchApplication(this.slug, this.session.user.id);
+    const latest = await fetchApplication(this.slug, this.session.user.id, this.other?.slug);
 
     this.now = Date.now();
 
@@ -289,7 +288,8 @@ export class ApplicationEditor {
     }
 
     this.hackathon = latest.hackathon;
-    applyIdentity(latest.hackathon.settings.application_schema, this.answers, this.session.user);
+    this.other = latest.other;
+    applyIdentity(this.form.schema, this.answers, this.session.user);
     this.application = latest.application;
     this.#base = theirs;
     this.#restoreRemovedAnswers();

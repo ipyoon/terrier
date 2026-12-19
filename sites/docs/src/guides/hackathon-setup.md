@@ -160,6 +160,8 @@ Hackathon admins can update an active organizer through `PATCH /api/hackathons/{
 | `/organizer/hackathons/[slug]/form` | Build the application form, with a live preview of what applicants see. |
 | `/organizer/hackathons/[slug]/applications` | List submitted applications, sort and filter them, add answer columns, and export a CSV. Select an applicant to review and decide their application in a pop-up, or tick several to record or release decisions together. |
 | `/organizer/hackathons/[slug]/applications/[user_id]` | Read one application's answers and files, and accept, waitlist or reject it. |
+| `/organizer/hackathons/[slug]/forms` | Create, edit and delete the hackathon's [other forms](forms.md), and open their responses. |
+| `/organizer/hackathons/[slug]/forms/[form]` | Edit one form's settings and questions. |
 
 The new and settings pages share `HackathonSettingsForm`, which checks the same rules as the server before sending: text fields use 1 to 255 characters, the team size fits within the participant limit, and deadlines are in order. Deadlines are entered and shown in the browser's time zone, which the form displays.
 

@@ -73,6 +73,23 @@ The handler further limits managers to files used by a submitted revision and re
 | Admin access | `application_management` and `hackathon_admin` capabilities give `Manager` access |
 | Tests | `tests/registration.rs`: manager and organizer views, filters, cross-hackathon access |
 
+## ListForms
+
+| Property | Value |
+| -- | -- |
+| Source | `crates/terrier-server/src/auth/policy.rs` |
+| Used by | `GET /api/hackathons/{slug}/forms` in `src/hackathon_forms.rs` |
+| Inputs | `CurrentUser` and the hackathon `slug` path parameter |
+| Permission | Any signed-in user |
+| Output | `FormViewer`: the active hackathon, the caller's ID, and whether they may edit its forms |
+| Rejections | 404 for an unknown or inactive hackathon; 401 if no current user is present |
+| Admin access | `application_management` and `hackathon_admin` capabilities set `can_edit` |
+| Tests | `tests/registration.rs`: visible forms for hackers, judges and managers |
+
+The handler limits other callers to forms that have opened for their group and forms they responded to.
+
+The application policies on this page also cover responses to [other forms](../guides/forms.md), selected with `?form=<slug>`. Handlers check that the caller is in the form's audience before saving.
+
 ## DecideApplication
 
 | Property | Value |

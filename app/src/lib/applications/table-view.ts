@@ -183,7 +183,8 @@ export function applyView(applications: Application[], questions: Question[], vi
   );
 }
 
-export const viewStorageKey = (slug: string) => `terrier.applications-view.${slug}`;
+export const viewStorageKey = (slug: string, formSlug?: string) =>
+  `terrier.applications-view.${slug}${formSlug === undefined ? "" : `.${formSlug}`}`;
 
 export const serializeView = (view: TableView) => JSON.stringify(view);
 

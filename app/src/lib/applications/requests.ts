@@ -2,6 +2,7 @@ import { api } from "$lib/api/client";
 import type { components } from "$lib/api/schema";
 import { canonicalAnswer } from "$lib/forms/answers";
 import type { Answers } from "$lib/forms/types";
+import { concernsMe, listForms } from "./forms";
 
 export const OFFLINE =
   "Terrier could not be reached. Your answers are still on this page; try again when you are back online.";
@@ -39,22 +40,51 @@ export async function fetchHackathon(slug: string) {
   }
 }
 
-/** Loads the hackathon and the applicant's application, which is `null` before the first save. */
-export async function fetchApplication(slug: string, userId: string) {
+/** Loads the form `formSlug` if it concerns the signed-in person. Without a slug there is nothing to find. */
+async function findForm(slug: string, formSlug: string | undefined) {
+  if (formSlug === undefined) return { other: null, status: null, message: null };
+
+  const { data, error, response } = await listForms(slug);
+
+  if (error) return { other: null, status: response.status, message: error.message };
+
+  const other = data.forms.find((form) => form.slug === formSlug && concernsMe(form, Date.now()));
+
+  return {
+    other: other ?? null,
+    status: null,
+    message: other
+      ? null
+      : "This form isn't available to you. It may not be open yet, or it may be for a different group.",
+  };
+}
+
+/**
+ * Loads the hackathon and the applicant's application, which is `null` before the first save.
+ * With `formSlug`, loads that form as `other` and the person's response to it instead.
+ */
+export async function fetchApplication(slug: string, userId: string, formSlug?: string) {
   const found = await fetchHackathon(slug);
 
   if (found.hackathon === null) {
-    return { ...found, application: null, status: null };
+    return { ...found, other: null, application: null, status: null };
   }
 
   try {
+    const { other, ...missing } = await findForm(slug, formSlug);
+
+    if (missing.message !== null) {
+      return { hackathon: null, other: null, application: null, ...missing };
+    }
+
     const result = await api.GET("/api/hackathons/{slug}/applications/{user_id}", {
-      params: { path: { slug, user_id: userId } },
+      params: { path: { slug, user_id: userId }, query: { form: formSlug } },
     });
 
     if (result.error && result.response.status !== 404) {
       return {
         hackathon: null,
+        other: null,
         application: null,
         status: result.response.status,
         message: result.error.message,
@@ -63,11 +93,12 @@ export async function fetchApplication(slug: string, userId: string) {
 
     return {
       hackathon: found.hackathon,
+      other,
       application: result.data ?? null,
       status: null,
       message: null,
     };
   } catch {
-    return { hackathon: null, application: null, status: null, message: OFFLINE };
+    return { hackathon: null, other: null, application: null, status: null, message: OFFLINE };
   }
 }

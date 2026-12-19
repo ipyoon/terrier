@@ -11,6 +11,7 @@ pub mod forms;
 pub mod organizers;
 pub mod pdf;
 
+pub mod hackathon_forms;
 pub mod hackathons;
 pub mod profile;
 pub mod routes;

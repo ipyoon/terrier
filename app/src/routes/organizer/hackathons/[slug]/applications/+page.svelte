@@ -2,6 +2,7 @@
   import { page } from "$app/state";
   import { api } from "$lib/api/client";
   import type { components } from "$lib/api/schema";
+  import { listForms, type HackathonForm } from "$lib/applications/forms";
   import { decidable, describeStatuses, isPreliminary, needsReason, updateApplications } from "$lib/applications/list";
   import { plainPrompt } from "$lib/forms/formatted-text";
   import {
@@ -36,13 +37,24 @@
 
   const slug = $derived(page.params.slug ?? "");
 
+  // `?form=<slug>` shows responses to one of the hackathon's other forms instead of applications.
+  const formSlug = $derived(page.url.searchParams.get("form") ?? undefined);
+  let otherForm = $state.raw<HackathonForm | null>(null);
+  const takesDecisions = $derived(formSlug === undefined || otherForm?.kind === "decision");
+  const canDecide = $derived(canManage && takesDecisions);
+  const name = $derived(formSlug === undefined ? "application" : "response");
+  const formQuery = $derived(formSlug === undefined ? "" : `?form=${formSlug}`);
+
+  /** Whether the page still shows what a request was for. */
+  const isCurrent = (requested: string, form: string | undefined) => requested === slug && form === formSlug;
+
   const messages: Record<number, string> = {
     401: "Sign in to view applications.",
     403: "You don't have access to this hackathon's applications.",
     404: "This hackathon doesn't exist or is no longer active.",
   };
 
-  async function load(slug: string) {
+  async function load(slug: string, form: string | undefined) {
     checked = [];
     applications = null;
     canManage = false;
@@ -50,17 +62,17 @@
 
     try {
       const { data, response } = await api.GET("/api/hackathons/{slug}/applications", {
-        params: { path: { slug } },
+        params: { path: { slug }, query: { form } },
       });
 
-      if (slug !== page.params.slug) return;
+      if (!isCurrent(slug, form)) return;
       if (data) {
         applications = data.applications;
         canManage = data.can_manage;
       }
-      else failure = messages[response.status] ?? "Couldn't load applications. Try again.";
+      else failure = messages[response.status] ?? `Couldn't load ${name}s. Try again.`;
     } catch {
-      if (slug !== page.params.slug) return;
+      if (!isCurrent(slug, form)) return;
       failure = "Couldn't reach the server. Check your connection and try again.";
     }
   }
@@ -80,9 +92,17 @@
   let viewSaving = $state(false);
   let viewError = $state<string | null>(null);
 
+  async function findForm(hackathon: string, form: string | undefined) {
+    if (form === undefined) return null;
+    const { data } = await listForms(hackathon);
+    return data?.forms.find((item) => item.slug === form) ?? null;
+  }
+
   $effect(() => {
     const current = slug;
-    const initialLoad = load(current);
+    const form = formSlug;
+    const initialLoad = load(current, form);
+    otherForm = null;
     chosen = [];
     questions = [];
     search = "";
@@ -96,33 +116,34 @@
     viewSaving = false;
     viewError = null;
 
-    void api
-      .GET("/api/hackathons/{slug}", { params: { path: { slug: current } } })
-      .then(async ({ data }) => {
+    const hackathon = api.GET("/api/hackathons/{slug}", { params: { path: { slug: current } } });
+    void Promise.all([hackathon, findForm(current, form)])
+      .then(async ([{ data }, found]) => {
         await initialLoad;
-        if (current !== slug) return;
-        if (!data) {
+        if (!isCurrent(current, form)) return;
+        otherForm = found;
+        if (!data || (form !== undefined && found === null)) {
           questionsError = "Couldn't load the form questions. Reload to add answer columns or export answers.";
           return;
         }
 
         eventName = data.settings.name;
-        confirmationDeadline = data.settings.confirmation_deadline ?? null;
+        confirmationDeadline = form === undefined ? (data.settings.confirmation_deadline ?? null) : null;
         confirmationWindowDays = data.settings.confirmation_window_days ?? null;
         timeZone = data.settings.time_zone ?? "America/New_York";
-        questions = (data.settings.application_schema.sections ?? [])
+        questions = ((found?.form_schema ?? data.settings.application_schema).sections ?? [])
           .flatMap((section) => section.rows.flat())
           .filter((field) => field.type !== "file" && field.type !== "display_text");
 
         try {
-          view = restoreView(localStorage.getItem(viewStorageKey(current)), questions, applications ?? []);
+          view = restoreView(localStorage.getItem(viewStorageKey(current, form)), questions, applications ?? []);
           viewSaving = true;
         } catch {
           viewError = "Your browser blocked saving table views, so changes last only until you leave this page.";
         }
       })
       .catch(() => {
-        if (current !== slug) return;
+        if (!isCurrent(current, form)) return;
         questionsError = "Couldn't reach the server to load the form questions.";
       });
   });
@@ -132,7 +153,7 @@
 
     const saved = serializeView(view);
     try {
-      localStorage.setItem(viewStorageKey(slug), saved);
+      localStorage.setItem(viewStorageKey(slug, formSlug), saved);
     } catch {
       viewError = "Couldn't save this table view in your browser, so changes last only until you leave this page.";
     }
@@ -255,7 +276,7 @@
 
     try {
       const { data, error, response } = await api.POST("/api/hackathons/{slug}/applications/export", {
-        params: { path: { slug } },
+        params: { path: { slug }, query: { form: formSlug } },
         body: {
           fields: questions.map((field) => field.id).filter((id) => chosen.includes(id)),
           status: exportStatus,
@@ -266,7 +287,7 @@
       if (data) {
         const link = document.createElement("a");
         link.href = URL.createObjectURL(data);
-        link.download = `${slug}-applications.csv`;
+        link.download = formSlug === undefined ? `${slug}-applications.csv` : `${slug}-${formSlug}-responses.csv`;
         link.click();
         setTimeout(() => URL.revokeObjectURL(link.href));
       } else if (response.status === 422) {
@@ -274,7 +295,7 @@
       } else {
         exportError =
           response.status === 403
-            ? "Only application managers and admins can export applications."
+            ? `Only application managers and admins can export ${name}s.`
             : (error?.message ?? "Couldn't export. Try again.");
       }
     } catch {
@@ -350,7 +371,7 @@
 
     const current = action;
     const count = targets.length;
-    const path = { path: { slug } };
+    const path = { path: { slug }, query: { form: formSlug } };
     working = true;
     bulkError = null;
 
@@ -383,7 +404,7 @@
             : `Released decisions to ${applicants(data.applications.length)}.`;
         bulkDialog?.close();
       } else if (response.status === 403) {
-        bulkError = { text: "Only application managers and admins can decide applications.", stale: false };
+        bulkError = { text: `Only application managers and admins can decide ${name}s.`, stale: false };
       } else {
         bulkError = {
           text: error?.fields?.reason ?? error?.message ?? "Couldn't save the change. Try again.",
@@ -399,7 +420,7 @@
 
   function reloadAfterConflict() {
     bulkDialog?.close();
-    void load(slug);
+    void load(slug, formSlug);
   }
 </script>
 
@@ -424,9 +445,10 @@
   </button>
 {/snippet}
 
+{#if formSlug !== undefined}<p><a class="back" href="../forms/">Back to forms</a></p>{/if}
 <div class="applications-heading">
-  <h1>Applications</h1>
-  {#if canManage && eventName}
+  <h1>{formSlug === undefined ? "Applications" : `${otherForm?.title ?? "Form"} responses`}</h1>
+  {#if canManage && eventName && formSlug === undefined}
     <button type="button" class="secondary" onclick={() => {
       emailOpen = true;
       emailDialog?.showModal();
@@ -447,7 +469,7 @@
   <details class="export">
     <summary>Export CSV</summary>
     <p>
-      Includes name, email and status{exportStatus ? ` for ${exportStatus} applications` : ""}.
+      Includes name, email and status{exportStatus ? ` for ${exportStatus} ${name}s` : ""}.
       {#if !exportMatchesTable}
         The CSV can only filter by one status. Search and column filters don't apply.
       {/if}
@@ -484,7 +506,7 @@
 
 {#if notice}<p role="status" class="notice">{notice}</p>{/if}
 
-{#if canManage && applications}
+{#if canDecide && applications}
   <div class="bulk" role="group" aria-label="Bulk actions">
     <span>{selectedRows.length} selected</span>
     {#each decisions as decision (decision.status)}
@@ -516,14 +538,14 @@
 {#if failure}
   <p role="alert">{failure}</p>
 {:else if applications === null}
-  <p role="status">Loading applications...</p>
+  <p role="status">Loading {name}s...</p>
 {:else if applications.length === 0}
-  <p role="status">No submitted applications yet.</p>
+  <p role="status">No submitted {name}s yet.</p>
 {:else}
   <div class="summary">
     <input class="application-search" type="search" bind:value={search}
       aria-label="Search applicants by name or email" placeholder="Search name or email" />
-    <span role="status">Showing {visible.length} of {applications.length} applications.</span>
+    <span role="status">Showing {visible.length} of {applications.length} {name}s.</span>
     {#if view.statuses !== null || view.decisions !== null || fieldFiltered || searchQuery !== ""}
       <button type="button" class="secondary" onclick={clearFilters}>Clear filters</button>
     {/if}
@@ -550,11 +572,11 @@
   </div>
 
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (Allow keyboard scrolling of the table.) -->
-  <div class="table" class:selectable={canManage} tabindex="0" role="region" aria-label="Applicants table">
+  <div class="table" class:selectable={canDecide} tabindex="0" role="region" aria-label="Applicants table">
     <table>
       <thead>
         <tr>
-          {#if canManage}
+          {#if canDecide}
             <th scope="col" class="select">
               <input
                 type="checkbox"
@@ -568,62 +590,64 @@
           {/if}
           <th scope="col" class="name" aria-sort={ariaSort("name")}>{@render sortButton("name", "Name")}</th>
           <th scope="col" aria-sort={ariaSort("email")}>{@render sortButton("email", "Email")}</th>
-          <th scope="col" aria-sort={ariaSort("status")}>
-            <div class="heading">
-              {@render sortButton("status", "Status")}
-              <button
-                bind:this={statusFilter}
-                type="button"
-                class="icon"
-                class:active={view.statuses !== null}
-                popovertarget="status-menu"
-                aria-label="Filter Status"
-                title="Filter Status"
-              >
-                {@render filterIcon()}
-              </button>
-            </div>
-            <div id="status-menu" class="menu" popover="auto" ontoggle={place}>
-              <fieldset>
-                <legend>Show statuses</legend>
-                {#each statuses as option (option)}
-                  <label class="check">
-                    <input
-                      type="checkbox"
-                      checked={view.statuses?.includes(option) ?? true}
-                      onchange={() => (view.statuses = toggleValue(view.statuses, option, statuses))}
-                    />
-                    {capitalize(option)}
-                  </label>
-                {/each}
-              </fieldset>
-              <button type="button" class="secondary" disabled={view.statuses === null} onclick={() => (view.statuses = null)}>
-                Show all
-              </button>
-            </div>
-          </th>
-          <th scope="col">
-            <div class="heading">
-              Decision
-              {@render menuButton("decision-menu", "Decision", view.decisions !== null)}
-            </div>
-            <div id="decision-menu" class="menu" popover="auto" ontoggle={place}>
-              <fieldset>
-                <legend>Filter by decision</legend>
-                {#each decisionStates as option (option)}
-                  <label class="check">
-                    <input type="checkbox"
-                      checked={view.decisions?.includes(option) ?? true}
-                      onchange={() => (view.decisions = toggleValue(view.decisions, option, decisionStates))}
-                    />
-                    {option}
-                  </label>
-                {/each}
-              </fieldset>
-              <button type="button" class="secondary" disabled={view.decisions === null}
-                onclick={() => (view.decisions = null)}>Show all</button>
-            </div>
-          </th>
+          {#if takesDecisions}
+            <th scope="col" aria-sort={ariaSort("status")}>
+              <div class="heading">
+                {@render sortButton("status", "Status")}
+                <button
+                  bind:this={statusFilter}
+                  type="button"
+                  class="icon"
+                  class:active={view.statuses !== null}
+                  popovertarget="status-menu"
+                  aria-label="Filter Status"
+                  title="Filter Status"
+                >
+                  {@render filterIcon()}
+                </button>
+              </div>
+              <div id="status-menu" class="menu" popover="auto" ontoggle={place}>
+                <fieldset>
+                  <legend>Show statuses</legend>
+                  {#each statuses as option (option)}
+                    <label class="check">
+                      <input
+                        type="checkbox"
+                        checked={view.statuses?.includes(option) ?? true}
+                        onchange={() => (view.statuses = toggleValue(view.statuses, option, statuses))}
+                      />
+                      {capitalize(option)}
+                    </label>
+                  {/each}
+                </fieldset>
+                <button type="button" class="secondary" disabled={view.statuses === null} onclick={() => (view.statuses = null)}>
+                  Show all
+                </button>
+              </div>
+            </th>
+            <th scope="col">
+              <div class="heading">
+                Decision
+                {@render menuButton("decision-menu", "Decision", view.decisions !== null)}
+              </div>
+              <div id="decision-menu" class="menu" popover="auto" ontoggle={place}>
+                <fieldset>
+                  <legend>Filter by decision</legend>
+                  {#each decisionStates as option (option)}
+                    <label class="check">
+                      <input type="checkbox"
+                        checked={view.decisions?.includes(option) ?? true}
+                        onchange={() => (view.decisions = toggleValue(view.decisions, option, decisionStates))}
+                      />
+                      {option}
+                    </label>
+                  {/each}
+                </fieldset>
+                <button type="button" class="secondary" disabled={view.decisions === null}
+                  onclick={() => (view.decisions = null)}>Show all</button>
+              </div>
+            </th>
+          {/if}
           <th scope="col" aria-sort={ariaSort("submitted")}>{@render sortButton("submitted", "Submitted")}</th>
           {#each columns as question, index (question.id)}
             {@const filter = view.filters[question.id]}
@@ -694,7 +718,7 @@
       <tbody>
         {#each visible as application (application.id)}
           <tr class:checked={checkedRows.has(application.user_id)}>
-            {#if canManage}
+            {#if canDecide}
               <td class="select">
                 <input
                   type="checkbox"
@@ -705,19 +729,21 @@
               </td>
             {/if}
             <td class="name">
-              <a href="{application.user_id}/" onclick={(event) => openReview(event, application.user_id)}>
+              <a href="{application.user_id}/{formQuery}" onclick={(event) => openReview(event, application.user_id)}>
                 {application.applicant.display_name}
               </a>
             </td>
             <td><span class="email">{application.applicant.email}</span></td>
-            <td class="status">{application.status}</td>
-            <td>
-              {#if isPreliminary(application)}
-                <span class="preliminary">Not released{application.decision_released_at ? ` (${application.published_status})` : ""}</span>
-              {:else}
-                {decisionState(application)}
-              {/if}
-            </td>
+            {#if takesDecisions}
+              <td class="status">{application.status}</td>
+              <td>
+                {#if isPreliminary(application)}
+                  <span class="preliminary">Not released{application.decision_released_at ? ` (${application.published_status})` : ""}</span>
+                {:else}
+                  {decisionState(application)}
+                {/if}
+              </td>
+            {/if}
             <td>{application.submitted_at ? formatTime(application.submitted_at) : ""}</td>
             {#each columns as question (question.id)}
               <td class="answer">{displayApplicationAnswer(question, application)}</td>
@@ -725,7 +751,7 @@
           </tr>
         {:else}
           <tr>
-            <td colspan={(canManage ? 6 : 5) + columns.length}>No applications match these filters.</td>
+            <td colspan={3 + (takesDecisions ? 2 : 0) + (canDecide ? 1 : 0) + columns.length}>No {name}s match these filters.</td>
           </tr>
         {/each}
       </tbody>
@@ -759,7 +785,7 @@
       {targets.length === 1 ? "This applicant" : "These applicants"} will see their decisions now: {describeStatuses(
         targets,
       )}.
-      {#if targets.some((application) => application.status === "accepted")}
+      {#if formSlug === undefined && targets.some((application) => application.status === "accepted")}
         Accepted applicants' confirmation deadlines start now.
       {/if}
     </p>
@@ -773,7 +799,7 @@
   {#if bulkError}<p role="alert">{bulkError.text}</p>{/if}
   <div class="buttons">
     {#if bulkError?.stale}
-      <button type="button" class="secondary" onclick={reloadAfterConflict}>Reload applications</button>
+      <button type="button" class="secondary" onclick={reloadAfterConflict}>Reload {name}s</button>
     {/if}
     <button type="button" class="secondary" disabled={working} onclick={closeBulk}>Cancel</button>
     <button type="button" disabled={working || targets.length === 0} onclick={confirmBulk}>
@@ -792,7 +818,7 @@
 <dialog
   bind:this={reviewDialog}
   class="review"
-  aria-label="Application review"
+  aria-label={formSlug === undefined ? "Application review" : "Response review"}
   oncancel={(event) => {
     if (deciding) event.preventDefault();
   }}
@@ -807,13 +833,15 @@
   <div class="panel">
     {#if selected}
       <div class="review-bar">
-        <a href="{selected}/">Open full page</a>
+        <a href="{selected}/{formQuery}">Open full page</a>
         <button type="button" class="secondary" disabled={deciding} onclick={closeReview}>Close</button>
       </div>
       {#key selected}
         <ApplicationReview
           {slug}
           userId={selected}
+          {formSlug}
+          {takesDecisions}
           heading="h2"
           {confirmationDeadline}
           bind:deciding
@@ -842,6 +870,10 @@
 
   .select-answers span {
     font-weight: 400;
+  }
+
+  .back {
+    color: var(--text);
   }
 
   .applications-heading {

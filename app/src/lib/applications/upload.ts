@@ -21,8 +21,8 @@ function failure(status: number) {
 }
 
 /**
- * Uploads `file` for the question `field` of the signed-in applicant's application. The generated
- * client cannot send multipart bodies, so this uses fetch and sends the CSRF token itself.
+ * Uploads `file` for the question `field` of the signed-in person's application, or of their response
+ * to the form `formSlug`. The generated client cannot send multipart bodies, so this uses fetch and sends the CSRF token itself.
  */
 export async function uploadFile(
   slug: string,
@@ -30,13 +30,18 @@ export async function uploadFile(
   field: string,
   file: File,
   csrfToken: string,
+  formSlug?: string,
 ) {
   const form = new FormData();
 
   form.append("file", file);
 
+  const query = new URLSearchParams({ field });
+
+  if (formSlug !== undefined) query.set("form", formSlug);
+
   const response = await fetch(
-    `/api/hackathons/${encodeURIComponent(slug)}/applications/${userId}/files?field=${encodeURIComponent(field)}`,
+    `/api/hackathons/${encodeURIComponent(slug)}/applications/${userId}/files?${query}`,
     { method: "POST", body: form, headers: { "x-csrf-token": csrfToken } },
   );
 

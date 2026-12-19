@@ -298,6 +298,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/hackathons/{slug}/forms": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description Lists the hackathon's other forms: those open or closed to the caller's group and those they responded to. People who may edit forms get all of them. The hackathon application is not listed. */
+    get: operations["list_forms"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/hackathons/{slug}/organizer-access": {
     parameters: {
       query?: never;
@@ -483,6 +500,11 @@ export interface components {
       /** Format: int32 */
       version: number;
     };
+    /**
+     * @description People who can fill in a form.
+     * @enum {string}
+     */
+    Audience: "applicants" | "accepted" | "attendees" | "judges" | "sponsors" | "organizers";
     AuthStatus: {
       csrf_token?: string | null;
       user?: components["schemas"]["Profile"] | null;
@@ -635,12 +657,62 @@ export interface components {
       /** @description Sections in display order. `{}` is a form with no sections. */
       sections?: components["schemas"]["Section"][];
     };
+    /** @enum {string} */
+    FormKind: "information" | "decision";
+    FormList: {
+      /** @description Whether the hackathon application is for the caller. Judges, sponsors and organizers don't apply. */
+      can_apply: boolean;
+      /** @description Whether the caller may edit the forms. Editors also get forms they can't fill in. */
+      can_edit: boolean;
+      forms: components["schemas"]["ListedForm"][];
+      /**
+       * Format: int32
+       * @description The hackathon version these forms were read from. Send it back when saving forms.
+       */
+      version: number;
+    };
+    /** @description The caller's own response to a form. */
+    FormResponse: {
+      /** @description `null` while the response is a draft. A submitted response to an information form stays `pending`. */
+      status?: string | null;
+      submitted_at?: string | null;
+    };
     Hackathon: {
       is_active: boolean;
       settings: components["schemas"]["Settings"];
       slug: string;
       /** Format: int32 */
       version: number;
+    };
+    /** @description A form organizers add beside the hackathon application. */
+    HackathonForm: {
+      /** @description Whether people can edit a submitted response while the form is open and undecided. */
+      allow_edits?: boolean;
+      /** @description Anyone in at least one of these groups can fill in the form. */
+      audience: components["schemas"]["Audience"][];
+      /**
+       * Format: date-time
+       * @description When the form stops accepting changes. Omit it to keep the form open.
+       */
+      closes_at?: string | null;
+      description?: string;
+      /** @description Upload rules keyed by file question. */
+      file_fields?: {
+        [key: string]: components["schemas"]["FileField"];
+      };
+      /** @description The questions, in the same format as the application form. */
+      form_schema: components["schemas"]["Form"];
+      kind: components["schemas"]["FormKind"];
+      /** @description Whether recording a decision locks edits before it is released. */
+      lock_edits_on_decision?: boolean;
+      /**
+       * Format: date-time
+       * @description When people can start filling in the form. Omit it to open the form now.
+       */
+      opens_at?: string | null;
+      /** @description Identifies the form in links and its responses, so it can't change once people respond. */
+      slug: string;
+      title: string;
     };
     /**
      * @description A sign-in value a question can be filled from.
@@ -653,6 +725,11 @@ export interface components {
       hostname?: string | null;
       hostnames?: string[];
       https_required?: boolean;
+    };
+    ListedForm: components["schemas"]["HackathonForm"] & {
+      /** @description Whether the caller is in the form's audience. */
+      invited: boolean;
+      response?: components["schemas"]["FormResponse"] | null;
     };
     LocationRules: {
       multiple?: boolean;
@@ -684,7 +761,7 @@ export interface components {
     };
     /** @description An applicant's draft save or submission. */
     SaveApplication: {
-      /** @description Answers to the hackathon's application form, keyed by question `id`. */
+      /** @description Answers to the form, keyed by question `id`. */
       data: {
         [key: string]: components["schemas"]["Answer"];
       };
@@ -756,6 +833,8 @@ export interface components {
       time_zone?: string | null;
     };
     UpdateHackathon: {
+      /** @description Every form besides the application, replacing the saved list. Omit to keep the saved forms. */
+      forms?: components["schemas"]["HackathonForm"][] | null;
       is_active?: boolean | null;
       settings?: components["schemas"]["Settings"] | null;
       /** Format: int32 */
@@ -1132,6 +1211,8 @@ export interface operations {
       query?: {
         /** @description Only applications with this status: `pending`, `accepted`, `rejected` or `waitlisted`. */
         status?: string;
+        /** @description Slug of one of the hackathon's other forms. Omit it for the hackathon application. */
+        form?: string;
       };
       header?: never;
       path: {
@@ -1194,7 +1275,10 @@ export interface operations {
   };
   decide_applications: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Slug of one of the hackathon's other forms. Omit it for the hackathon application. */
+        form?: string;
+      };
       header?: never;
       path: {
         /** @description Hackathon slug */
@@ -1276,7 +1360,10 @@ export interface operations {
   };
   export_applications: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Slug of one of the hackathon's other forms. Omit it for the hackathon application. */
+        form?: string;
+      };
       header?: never;
       path: {
         /** @description Hackathon slug */
@@ -1351,7 +1438,10 @@ export interface operations {
   };
   release_decisions: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Slug of one of the hackathon's other forms. Omit it for the hackathon application. */
+        form?: string;
+      };
       header?: never;
       path: {
         /** @description Hackathon slug */
@@ -1433,7 +1523,10 @@ export interface operations {
   };
   release_all_decisions: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Slug of one of the hackathon's other forms. Omit it for the hackathon application. */
+        form?: string;
+      };
       header?: never;
       path: {
         /** @description Hackathon slug */
@@ -1507,7 +1600,10 @@ export interface operations {
   };
   read_application: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Slug of one of the hackathon's other forms. Omit it for the hackathon application. */
+        form?: string;
+      };
       header?: never;
       path: {
         /** @description Hackathon slug */
@@ -1571,7 +1667,10 @@ export interface operations {
   };
   save_application: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Slug of one of the hackathon's other forms. Omit it for the hackathon application. */
+        form?: string;
+      };
       header?: never;
       path: {
         /** @description Hackathon slug */
@@ -1732,6 +1831,8 @@ export interface operations {
       query: {
         /** @description A key from the hackathon's `file_fields` settings. */
         field: string;
+        /** @description Slug of one of the hackathon's other forms. Omit it for the hackathon application. */
+        form?: string;
       };
       header?: never;
       path: {
@@ -1819,6 +1920,8 @@ export interface operations {
       query?: {
         /** @description Show a PDF in the browser when supported. */
         preview?: boolean;
+        /** @description Slug of one of the hackathon's other forms. Omit it for the hackathon application. */
+        form?: string;
       };
       header?: never;
       path: {
@@ -1886,7 +1989,10 @@ export interface operations {
   };
   decide_application: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Slug of one of the hackathon's other forms. Omit it for the hackathon application. */
+        form?: string;
+      };
       header?: never;
       path: {
         /** @description Hackathon slug */
@@ -1970,7 +2076,10 @@ export interface operations {
   };
   withdraw_application: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Slug of one of the hackathon's other forms. Omit it for the hackathon application. */
+        form?: string;
+      };
       header?: never;
       path: {
         /** @description Hackathon slug */
@@ -2113,6 +2222,60 @@ export interface operations {
         };
       };
       422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+    };
+  };
+  list_forms: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Hackathon slug */
+        slug: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["FormList"];
+        };
+      };
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ErrorResponse"];
+        };
+      };
+      500: {
         headers: {
           [name: string]: unknown;
         };

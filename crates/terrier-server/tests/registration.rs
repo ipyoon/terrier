@@ -2143,3 +2143,468 @@ async fn decision_email_snapshots_follow_releases() -> anyhow::Result<()> {
     assert_eq!(count().await?, 2);
     app.close().await
 }
+
+/// Saves `forms` as the hackathon's other forms, based on its latest version.
+async fn save_forms(
+    app: &TestApp,
+    manager: &TestSession,
+    slug: &str,
+    forms: &[Value],
+) -> anyhow::Result<(StatusCode, Value)> {
+    let path = format!("/api/hackathons/{slug}");
+    let (_, current) = get(app, Some(manager), &format!("{path}/forms")).await?;
+    send(
+        app,
+        Some(manager),
+        Method::PATCH,
+        &path,
+        Some(json!({"version": current["version"], "forms": forms})),
+    )
+    .await
+}
+
+/// A form with one required question, `city`.
+fn city_form(slug: &str, kind: &str, audience: &[&str]) -> Value {
+    json!({
+        "slug": slug,
+        "title": slug,
+        "kind": kind,
+        "audience": audience,
+        "form_schema": {"sections": [{"title": "Trip", "rows": [
+            [{"id": "city", "label": "City", "type": "text", "required": true}]
+        ]}]},
+    })
+}
+
+fn form_slugs(body: &Value) -> Vec<&str> {
+    body["forms"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|form| form["slug"].as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn forms_are_open_only_to_their_audience() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let manager = app.login("manager").await?;
+    let hacker = app.login("hacker").await?;
+    let judge = app.login("judge").await?;
+    let visitor = app.login("visitor").await?;
+    let id = hackathon(&app, "forms", "1 day").await?;
+    organizer(&app, id, manager.user_id, "'application_management'").await?;
+    fixture(&app, Scope::HackathonExclusive(id), format!(
+        "INSERT INTO user_hackathon_role(user_id,hackathon_id,role) VALUES('{}','{id}','judge')",
+        judge.user_id
+    )).await?;
+    let (status, saved) = save_forms(
+        &app,
+        &manager,
+        "forms",
+        &[
+            city_form("travel", "information", &["accepted"]),
+            city_form("judging", "information", &["judges", "sponsors"]),
+            city_form("diet", "information", &["applicants"]),
+        ],
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+
+    let list = "/api/hackathons/forms/forms";
+    let (status, _) = get(&app, None, list).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (_, managed) = get(&app, Some(&manager), list).await?;
+    assert_eq!(form_slugs(&managed), ["travel", "judging", "diet"]);
+    assert_eq!(managed["can_edit"], true);
+    assert_eq!(managed["forms"][0]["invited"], false);
+    let (_, judging) = get(&app, Some(&judge), list).await?;
+    assert_eq!(form_slugs(&judging), ["judging"]);
+    assert_eq!(judging["can_edit"], false);
+    assert_eq!(judging["can_apply"], false);
+
+    // Someone outside the hackathon can't join it through a form.
+    let (_, visible) = get(&app, Some(&visitor), list).await?;
+    assert!(form_slugs(&visible).is_empty());
+    assert_eq!(visible["can_apply"], true);
+    let answer = json!({"data": {"city": "Pittsburgh"}, "submit": true});
+    let own = |session: &TestSession, form: &str| {
+        format!(
+            "/api/hackathons/forms/applications/{}{form}",
+            session.user_id
+        )
+    };
+    let (status, _) = put(&app, &visitor, &own(&visitor, "?form=diet"), answer.clone()).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        scalar(
+            &app,
+            &format!(
+                "SELECT count(*) AS value FROM user_hackathon_role WHERE user_id='{}'",
+                visitor.user_id
+            )
+        )
+        .await?,
+        0
+    );
+
+    put(&app, &hacker, &own(&hacker, ""), json!({"data": {}})).await?;
+    let (_, drafting) = get(&app, Some(&hacker), list).await?;
+    assert!(
+        form_slugs(&drafting).is_empty(),
+        "a draft isn't an application yet"
+    );
+    let (_, draft) = get(&app, Some(&hacker), &own(&hacker, "")).await?;
+    let (_, applied) = put(
+        &app,
+        &hacker,
+        &own(&hacker, ""),
+        json!({"data": {}, "submit": true, "version": draft["version"]}),
+    )
+    .await?;
+    let (_, pending) = get(&app, Some(&hacker), list).await?;
+    assert_eq!(form_slugs(&pending), ["diet"]);
+
+    let (status, decided) = send(
+        &app,
+        Some(&manager),
+        Method::PATCH,
+        &format!(
+            "/api/hackathons/forms/applications/{}/status",
+            hacker.user_id
+        ),
+        Some(json!({"status": "accepted", "version": applied["version"]})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (_, preliminary) = get(&app, Some(&hacker), list).await?;
+    assert_eq!(
+        form_slugs(&preliminary),
+        ["diet"],
+        "a preliminary acceptance stays hidden"
+    );
+    let (status, _) = put(&app, &hacker, &own(&hacker, "?form=travel"), answer.clone()).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send(
+        &app,
+        Some(&manager),
+        Method::POST,
+        "/api/hackathons/forms/applications/release",
+        Some(json!({"applications": [{"user_id": hacker.user_id, "version": decided["version"]}]})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (_, released) = get(&app, Some(&hacker), list).await?;
+    assert_eq!(form_slugs(&released), ["travel", "diet"]);
+    let (status, response) =
+        put(&app, &hacker, &own(&hacker, "?form=travel"), answer.clone()).await?;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    let (_, responded) = get(&app, Some(&hacker), list).await?;
+    assert_eq!(responded["forms"][0]["response"]["status"], "pending");
+    assert_eq!(responded["forms"][1].get("response"), None);
+
+    let (status, _) = put(&app, &hacker, &own(&hacker, "?form=missing"), answer).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    app.close().await
+}
+
+#[tokio::test]
+async fn form_responses_stay_separate_from_applications() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let manager = app.login("manager").await?;
+    let guest = app.login("guest").await?;
+    let id = hackathon(&app, "separate", "1 day").await?;
+    organizer(&app, id, manager.user_id, "'application_management'").await?;
+    attendee(&app, id, guest.user_id, false, json!({})).await?;
+    let travel = city_form("travel", "information", &["attendees"]);
+    save_forms(&app, &manager, "separate", std::slice::from_ref(&travel)).await?;
+    let application = format!("/api/hackathons/separate/applications/{}", guest.user_id);
+    let response = format!("{application}?form=travel");
+    let (_, before) = get(&app, Some(&guest), &application).await?;
+
+    let (status, incomplete) =
+        put(&app, &guest, &response, json!({"data": {}, "submit": true})).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(incomplete["fields"]["data.city"].is_string());
+    let (_, draft) = put(&app, &guest, &response, json!({"data": {"city": "P"}})).await?;
+    assert_eq!(draft["status"], Value::Null);
+    let (_, submitted) = put(
+        &app,
+        &guest,
+        &response,
+        json!({"data": {"city": "Pittsburgh"}, "submit": true, "version": draft["version"]}),
+    )
+    .await?;
+    assert_eq!(submitted["status"], "pending");
+    let (status, edited) = put(
+        &app,
+        &guest,
+        &response,
+        json!({"data": {"city": "=Boston"}, "submit": true, "version": submitted["version"]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = put(
+        &app,
+        &guest,
+        &response,
+        json!({"data": {"city": "Chicago"}, "submit": true, "version": submitted["version"]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "an outdated save is rejected");
+
+    let (_, after) = get(&app, Some(&guest), &application).await?;
+    assert_eq!(after, before, "the application is unchanged");
+    let (_, applications) = get(
+        &app,
+        Some(&manager),
+        "/api/hackathons/separate/applications",
+    )
+    .await?;
+    assert_eq!(
+        applications["applications"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(applications["applications"][0]["id"], before["id"]);
+    let (_, responses) = get(
+        &app,
+        Some(&manager),
+        "/api/hackathons/separate/applications?form=travel",
+    )
+    .await?;
+    assert_eq!(responses["applications"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        responses["applications"][0]["data"],
+        json!({"city": "=Boston"})
+    );
+    let (status, _) = get(
+        &app,
+        Some(&manager),
+        "/api/hackathons/separate/applications?form=missing",
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Information forms take no decisions and can't be withdrawn.
+    let target = json!([{"user_id": guest.user_id, "version": edited["version"]}]);
+    for (method, path, body) in [
+        (
+            Method::PATCH,
+            format!("{application}/status?form=travel"),
+            json!({"status": "accepted", "version": edited["version"]}),
+        ),
+        (
+            Method::POST,
+            "/api/hackathons/separate/applications/decisions?form=travel".into(),
+            json!({"status": "accepted", "applications": target}),
+        ),
+        (
+            Method::POST,
+            "/api/hackathons/separate/applications/release?form=travel".into(),
+            json!({"applications": target}),
+        ),
+    ] {
+        let (status, error) = send(&app, Some(&manager), method, &path, Some(body)).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{path} {error}");
+    }
+    let (status, _) = send(
+        &app,
+        Some(&guest),
+        Method::POST,
+        &format!("{application}/withdraw?form=travel"),
+        Some(json!({"version": edited["version"]})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let export = manager
+        .authorize(
+            Request::post("/api/hackathons/separate/applications/export?form=travel")
+                .header("content-type", "application/json"),
+        )
+        .body(Body::from(json!({"fields": ["city"]}).to_string()))?;
+    let exported = app.send(export).await?;
+    assert_eq!(exported.status(), StatusCode::OK);
+    assert_eq!(
+        exported.headers()["content-disposition"],
+        "attachment; filename=\"separate-travel-responses.csv\""
+    );
+    let csv = String::from_utf8(to_bytes(exported.into_body(), 1 << 20).await?.to_vec())?;
+    assert_eq!(csv.lines().count(), 2, "{csv}");
+    assert!(csv.contains("\"'=Boston\""), "{csv}");
+    app.close().await
+}
+
+#[tokio::test]
+async fn decision_forms_are_decided_without_changing_attendance() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let manager = app.login("manager").await?;
+    let staff = app.login("staff").await?;
+    let guest = app.login("guest").await?;
+    let id = hackathon(&app, "decisions", "1 day").await?;
+    organizer(&app, id, manager.user_id, "'application_management'").await?;
+    organizer(&app, id, staff.user_id, "").await?;
+    attendee(&app, id, guest.user_id, false, json!({})).await?;
+    save_forms(
+        &app,
+        &manager,
+        "decisions",
+        &[city_form("volunteer", "decision", &["attendees"])],
+    )
+    .await?;
+    let application = format!("/api/hackathons/decisions/applications/{}", guest.user_id);
+    let response = format!("{application}?form=volunteer");
+    let (_, before) = get(&app, Some(&guest), &application).await?;
+    let (_, submitted) = put(
+        &app,
+        &guest,
+        &response,
+        json!({"data": {"city": "Pittsburgh"}, "submit": true}),
+    )
+    .await?;
+    let decide = format!("{application}/status?form=volunteer");
+    let decision = json!({"status": "accepted", "version": submitted["version"]});
+    let (status, _) = send(
+        &app,
+        Some(&staff),
+        Method::PATCH,
+        &decide,
+        Some(decision.clone()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, decided) =
+        send(&app, Some(&manager), Method::PATCH, &decide, Some(decision)).await?;
+    assert_eq!(status, StatusCode::OK, "{decided}");
+    let (_, hidden) = get(&app, Some(&guest), &response).await?;
+    assert_eq!(hidden["status"], "pending");
+
+    // Releasing applications leaves the form's decisions alone.
+    let (status, none) = send(
+        &app,
+        Some(&manager),
+        Method::POST,
+        "/api/hackathons/decisions/applications/release-all",
+        Some(json!({"applications": []})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(none["applications"], json!([]));
+    let (status, _) = send(
+        &app,
+        Some(&manager),
+        Method::POST,
+        "/api/hackathons/decisions/applications/release-all?form=volunteer",
+        Some(json!({"applications": [{"user_id": guest.user_id, "version": decided["version"]}]})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (_, released) = get(&app, Some(&guest), &response).await?;
+    assert_eq!(released["status"], "accepted");
+    assert_eq!(released["attendance_status"], Value::Null);
+    assert_eq!(released["confirmation_deadline"], Value::Null);
+    let (status, _) = put(
+        &app,
+        &guest,
+        &response,
+        json!({"data": {"city": "Boston"}, "submit": true, "version": released["version"]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "a decided response is locked");
+    let (_, after) = get(&app, Some(&guest), &application).await?;
+    assert_eq!(after, before);
+    app.close().await
+}
+
+#[tokio::test]
+async fn organizers_edit_forms_without_losing_responses() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let manager = app.login("manager").await?;
+    let staff = app.login("staff").await?;
+    let guest = app.login("guest").await?;
+    let id = hackathon(&app, "editing", "1 day").await?;
+    organizer(&app, id, manager.user_id, "'application_management'").await?;
+    organizer(&app, id, staff.user_id, "").await?;
+    attendee(&app, id, guest.user_id, false, json!({})).await?;
+    let travel = city_form("travel", "information", &["attendees"]);
+
+    let (status, _) = save_forms(&app, &staff, "editing", std::slice::from_ref(&travel)).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let mut invalid = travel.clone();
+    invalid["audience"] = json!([]);
+    let (status, error) = save_forms(&app, &manager, "editing", &[invalid]).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(error["fields"]["forms[0].audience"].is_string(), "{error}");
+    let (status, saved) =
+        save_forms(&app, &manager, "editing", std::slice::from_ref(&travel)).await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, error) = send(
+        &app,
+        Some(&manager),
+        Method::PATCH,
+        "/api/hackathons/editing",
+        Some(json!({"version": 1, "forms": []})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["code"], "stale_revision");
+    assert!(saved["version"].as_i64() > Some(1));
+
+    let response = format!(
+        "/api/hackathons/editing/applications/{}?form=travel",
+        guest.user_id
+    );
+    let (_, submitted) = put(
+        &app,
+        &guest,
+        &response,
+        json!({"data": {"city": "Pittsburgh"}, "submit": true}),
+    )
+    .await?;
+
+    let (status, error) = save_forms(&app, &manager, "editing", &[]).await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    let mut decision = travel.clone();
+    decision["kind"] = json!("decision");
+    let (status, _) = save_forms(&app, &manager, "editing", &[decision]).await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Reviewers keep seeing the questions that were answered.
+    let mut renamed = travel.clone();
+    renamed["form_schema"]["sections"][0]["rows"][0][0]["label"] = json!("Departure city");
+    renamed["allow_edits"] = json!(false);
+    let (status, _) = save_forms(&app, &manager, "editing", std::slice::from_ref(&renamed)).await?;
+    assert_eq!(status, StatusCode::OK);
+    let (_, detail) = get(&app, Some(&manager), &response).await?;
+    assert_eq!(detail["submitted_form_schema"], travel["form_schema"]);
+    let (status, error) = put(
+        &app,
+        &guest,
+        &response,
+        json!({"data": {"city": "Boston"}, "submit": true, "version": submitted["version"]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        error["message"],
+        "This form does not allow edits after submission."
+    );
+
+    // A closed form stays readable to people who answered it.
+    renamed["allow_edits"] = json!(true);
+    renamed["closes_at"] = json!("2026-01-01T00:00:00Z");
+    save_forms(&app, &manager, "editing", std::slice::from_ref(&renamed)).await?;
+    let (status, error) = put(
+        &app,
+        &guest,
+        &response,
+        json!({"data": {"city": "Boston"}, "version": submitted["version"]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["message"], "This form is closed.");
+    let (status, _) = get(&app, Some(&guest), &response).await?;
+    assert_eq!(status, StatusCode::OK);
+    app.close().await
+}

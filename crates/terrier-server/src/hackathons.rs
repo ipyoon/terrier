@@ -33,6 +33,7 @@ use crate::{
     error::{ApiError, ErrorResponse},
     files::{FileField, FileFields, default_file_fields, parse_file_fields, validate_file_fields},
     forms::Form,
+    hackathon_forms::{self, HackathonForm},
     state::AppState,
 };
 
@@ -179,7 +180,7 @@ impl Settings {
                 "Enter a valid IANA time zone.".into(),
             );
         }
-        validate_file_fields(&self.file_fields, &mut errors);
+        validate_file_fields("settings.file_fields", &self.file_fields, &mut errors);
         if !errors.is_empty() {
             return Err(ApiError::Validation(errors));
         }
@@ -242,6 +243,17 @@ impl Settings {
     }
 }
 
+/// Whether `text` is up to 80 lowercase letters, numbers and single hyphens.
+pub(crate) fn is_slug(text: &str) -> bool {
+    text.len() <= 80
+        && text.split('-').all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
+}
+
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct CreateHackathon {
@@ -254,6 +266,8 @@ struct CreateHackathon {
 struct UpdateHackathon {
     version: i32,
     settings: Option<Settings>,
+    /// Every form besides the application, replacing the saved list. Omit to keep the saved forms.
+    forms: Option<Vec<HackathonForm>>,
     is_active: Option<bool>,
 }
 
@@ -318,14 +332,7 @@ async fn create(
 ) -> Result<(StatusCode, Json<Hackathon>), ApiError> {
     let Json(input) =
         input.map_err(|_error| ApiError::BadRequest("Invalid JSON request.".into()))?;
-    if input.slug.len() > 80
-        || input.slug.split('-').any(|segment| {
-            segment.is_empty()
-                || !segment
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-        })
-    {
+    if !is_slug(&input.slug) {
         return Err(ApiError::Validation(BTreeMap::from([(
             "slug".into(),
             "Use up to 80 lowercase letters, numbers, and single hyphens.".into(),
@@ -400,13 +407,18 @@ async fn update(
 ) -> Result<Json<Hackathon>, ApiError> {
     let Json(input) =
         input.map_err(|_error| ApiError::BadRequest("Invalid JSON request.".into()))?;
-    if input.is_active == Some(true) || (input.is_active.is_none() && input.settings.is_none()) {
+    if input.is_active == Some(true)
+        || (input.is_active.is_none() && input.settings.is_none() && input.forms.is_none())
+    {
         return Err(ApiError::BadRequest(
-            "Send settings or set is_active to false.".into(),
+            "Send settings or forms, or set is_active to false.".into(),
         ));
     }
     if let Some(settings) = &input.settings {
         settings.validate()?;
+    }
+    if let Some(forms) = &input.forms {
+        hackathon_forms::validate(forms)?;
     }
     let id = auth.data.id;
     let user_id = user.user().id;
@@ -428,12 +440,19 @@ async fn update(
                 && input
                     .settings
                     .as_ref()
-                    .is_some_and(|settings| settings.matches_except_form(&current));
+                    .is_none_or(|settings| settings.matches_except_form(&current));
             if !form_only {
                 return Err(ApiError::Forbidden);
             }
         }
+        let data = match &input.forms {
+            Some(forms) => Some(hackathon_forms::replace(db, &current, forms).await?),
+            None => None,
+        };
         let mut model: hackathon::ActiveModel = current.into();
+        if let Some(data) = data {
+            model.data = Set(data);
+        }
         if let Some(settings) = input.settings {
             let oversized_team = db
                 .query_one_raw(Statement::from_sql_and_values(

@@ -14,10 +14,12 @@
     { label: "Settings", href: `${base}/settings/`, exact: false },
     { label: "Application form", href: `${base}/form/`, exact: false },
     { label: "Applications", href: `${base}/applications/`, exact: false },
+    { label: "Forms", href: `${base}/forms/`, exact: false },
   ]);
 
   function isActive(href: string, exact: boolean) {
-    const path = page.url.pathname;
+    // Responses to another form use the applications pages, but belong to the Forms tab.
+    const path = page.url.searchParams.has("form") ? `${base}/forms/` : page.url.pathname;
 
     return exact ? path === href : path.startsWith(href);
   }
