@@ -21,7 +21,7 @@
   }
 </script>
 
-<fieldset>
+<fieldset class="ledger">
   <legend>Form settings</legend>
   <div class="field">
     <label for="form-title">Title</label>
@@ -96,7 +96,6 @@
 <style>
   .group-label {
     display: block;
-    margin-top: 0.75rem;
     font-weight: 500;
   }
 
@@ -116,23 +115,5 @@
     height: 1rem;
     margin: 0;
     accent-color: var(--accent);
-  }
-
-  small {
-    color: var(--text-muted);
-  }
-
-  select {
-    box-sizing: border-box;
-    display: block;
-    width: 100%;
-    min-height: 2.75rem;
-    margin-top: 0.25rem;
-    padding: 0.5rem 0.75rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface);
-    color: var(--text);
-    font: inherit;
   }
 </style>

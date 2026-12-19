@@ -86,7 +86,7 @@ export function listForms(slug: string) {
 type Answered = { status?: string | null; attendance_status?: string | null };
 
 /** The label and style for where a saved application or response stands. */
-export function statusPill({ status, attendance_status: attendance }: Answered, kind: FormKind) {
+export function statusLabel({ status, attendance_status: attendance }: Answered, kind: FormKind) {
   switch (status ?? null) {
     case null:
       return { label: "Draft", kind: "neutral" };

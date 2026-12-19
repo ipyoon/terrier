@@ -197,13 +197,9 @@
   <div inert={saving}>{@render settings(draft, fieldErrors)}</div>
 {/if}
 
-<div class="form-page">
-  <fieldset class="editor-column" disabled={saving} aria-label="Form editor">
-    <FormEditor bind:schema={draft.form} bind:fileFields={draft.fileRules} />
-  </fieldset>
-
-
-</div>
+<fieldset class="editor-column" disabled={saving} aria-label="Form editor">
+  <FormEditor bind:schema={draft.form} bind:fileFields={draft.fileRules} />
+</fieldset>
 
 <div class="save-bar">
   <div>
@@ -260,29 +256,21 @@
 </dialog>
 
 <style>
-  .form-page .editor-column {
-    display: block;
-    min-inline-size: 0;
-    margin: 0;
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-    background: none;
-  }
-
-  .editor-column :global(fieldset) {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .editor-column :global(button) {
-    border: 1px solid var(--border);
-    background: var(--surface);
+  /* Adding and moving things stays quieter than saving. */
+  .editor-column :global(:where(button:not(.danger, .quiet))) {
+    border-color: var(--border-strong);
+    background: transparent;
     color: var(--text);
   }
 
+  .editor-column :global(:where(button:not(.danger, .quiet)):hover:not(:disabled)) {
+    border-color: var(--accent);
+    background: transparent;
+    color: var(--accent);
+  }
+
   .editor-column :global(fieldset > button) {
-    justify-self: start;
-    margin: 0.75rem 0.5rem 0 0;
+    margin: 1.25rem 0.5rem 0 0;
   }
 
   .editor-column :global(label:has(> input[type="checkbox"])) {
@@ -293,7 +281,6 @@
 
   .editor-column :global(input[type="checkbox"]) {
     display: inline-block;
-    width: auto;
     min-height: 0;
     margin: 0;
   }
@@ -308,10 +295,11 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 1rem;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
     margin-top: 2rem;
     padding: 1rem 0;
-    border-top: 1px solid var(--border);
+    border-top: 1px solid var(--border-strong);
     background: var(--bg);
   }
 

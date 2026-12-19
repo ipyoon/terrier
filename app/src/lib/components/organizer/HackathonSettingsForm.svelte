@@ -117,7 +117,7 @@
 </script>
 
 <form onsubmit={submit} novalidate>
-  <fieldset>
+  <fieldset class="ledger">
     <legend>Basics</legend>
     <div class="field" class:wide={mode === "edit"}>
       <label for="name">Name</label>
@@ -159,7 +159,7 @@
     </div>
   </fieldset>
 
-  <fieldset>
+  <fieldset class="ledger">
     <legend>Limits</legend>
     <div class="field">
       <label for="max_team_size">Max team size</label>
@@ -174,7 +174,7 @@
     </div>
   </fieldset>
 
-  <fieldset class="three">
+  <fieldset class="ledger three">
     <legend>Deadlines ({browserTimeZone})</legend>
     <div class="field">
       <label for="application_deadline">Applications close</label>
@@ -202,7 +202,7 @@
     {#if errors.deadlines || errors.application_deadline}<p>{errors.deadlines ?? errors.application_deadline}</p>{/if}
   </fieldset>
 
-  <fieldset>
+  <fieldset class="ledger">
     <legend>Attendance confirmation</legend>
     <div class="field">
       <label for="time_zone">Hackathon time zone</label>
@@ -255,19 +255,5 @@
     height: 1rem;
     margin: 0;
     accent-color: var(--accent);
-  }
-
-  select {
-    box-sizing: border-box;
-    display: block;
-    width: 100%;
-    min-height: 2.75rem;
-    margin-top: 0.25rem;
-    padding: 0.5rem 0.75rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface);
-    color: var(--text);
-    font: inherit;
   }
 </style>

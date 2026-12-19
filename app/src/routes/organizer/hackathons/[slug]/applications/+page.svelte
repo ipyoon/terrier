@@ -445,7 +445,7 @@
   </button>
 {/snippet}
 
-{#if formSlug !== undefined}<p><a class="back" href="../forms/">Back to forms</a></p>{/if}
+{#if formSlug !== undefined}<p><a class="back" href="../forms/">Back to other forms</a></p>{/if}
 <div class="applications-heading">
   <h1>{formSlug === undefined ? "Applications" : `${otherForm?.title ?? "Form"} responses`}</h1>
   {#if canManage && eventName && formSlug === undefined}
@@ -509,6 +509,7 @@
 {#if canDecide && applications}
   <div class="bulk" role="group" aria-label="Bulk actions">
     <span>{selectedRows.length} selected</span>
+    <div class="segments">
     {#each decisions as decision (decision.status)}
       <button
         type="button"
@@ -522,8 +523,10 @@
         {decision.label}
       </button>
     {/each}
+    </div>
     <button
       type="button"
+      class="secondary"
       disabled={!selectedRows.some(isPreliminary)}
       onclick={() => startBulk({ kind: "release" })}
     >
@@ -547,9 +550,9 @@
       aria-label="Search applicants by name or email" placeholder="Search name or email" />
     <span role="status">Showing {visible.length} of {applications.length} {name}s.</span>
     {#if view.statuses !== null || view.decisions !== null || fieldFiltered || searchQuery !== ""}
-      <button type="button" class="secondary" onclick={clearFilters}>Clear filters</button>
+      <button type="button" class="quiet" onclick={clearFilters}>Clear filters</button>
     {/if}
-    <button type="button" class="secondary" popovertarget="add-column-menu">Answer columns</button>
+    <button type="button" class="quiet columns-button" popovertarget="add-column-menu">Answer columns</button>
     <div id="add-column-menu" class="menu" popover="auto" ontoggle={place}>
       {#if questions.length === 0}
         <p>No form questions to add.</p>
@@ -872,30 +875,20 @@
     font-weight: 400;
   }
 
-  .back {
-    color: var(--text);
-  }
-
   .applications-heading {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.75rem;
+    gap: 0 0.75rem;
+    margin-bottom: 1rem;
   }
 
   .email-dialog {
     box-sizing: border-box;
     width: min(58rem, calc(100% - 2rem));
     max-height: calc(100% - 2rem);
-    border: 1px solid var(--line);
-    border-radius: 1rem;
-    padding: clamp(1rem, 3vw, 1.5rem);
-    background: var(--surface, white);
-  }
-
-  .email-dialog::backdrop {
-    background: rgb(0 0 0 / 35%);
+    padding: clamp(1rem, 3vw, 2rem);
   }
 
   .email-close {
@@ -904,13 +897,13 @@
 
   .export {
     margin: 0 0 1.5rem;
-    padding: 1rem 1.5rem;
-    border-radius: var(--radius-lg);
-    background: var(--card);
+    padding: 0.875rem 0;
+    border-block: 1px solid var(--border);
   }
 
   summary {
-    font-weight: 600;
+    width: fit-content;
+    font-weight: 500;
     cursor: pointer;
   }
 
@@ -926,13 +919,17 @@
   }
 
   .check input {
-    width: auto;
-    min-height: 0;
+    flex: none;
     margin: 0;
   }
 
-  .application-search {
-    width: min(100%, 18rem);
+  .summary .application-search {
+    width: min(100%, 20rem);
+    margin: 0;
+  }
+
+  .columns-button {
+    margin-left: auto;
   }
 
   .summary {
@@ -940,7 +937,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 1rem;
+    gap: 0.5rem 1.5rem;
   }
 
   .bulk {
@@ -949,6 +946,31 @@
     align-items: center;
     gap: 0.5rem;
     margin: 0 0 1rem;
+  }
+
+  /* One decision is taken at a time, so the choices join into one control. */
+  .segments {
+    display: flex;
+  }
+
+  .segments button {
+    border-radius: 0;
+  }
+
+  .segments button:first-child {
+    border-radius: 999px 0 0 999px;
+  }
+
+  .segments button:last-child {
+    border-radius: 0 999px 999px 0;
+  }
+
+  .segments button + button {
+    margin-left: -1px;
+  }
+
+  .segments button:hover:not(:disabled) {
+    z-index: 1;
   }
 
   .bulk span {
@@ -967,8 +989,7 @@
     overflow: auto;
     scroll-padding-top: 7rem;
     scroll-padding-left: calc(var(--name-offset) + 10rem);
-    border-radius: var(--radius-lg);
-    background: var(--card);
+    border-bottom: 1px solid var(--border);
   }
 
   .table.selectable {
@@ -983,7 +1004,7 @@
 
   th,
   td {
-    padding: 0.5rem 0.75rem;
+    padding: 0.75rem;
     border-bottom: 1px solid var(--border);
     text-align: left;
   }
@@ -996,9 +1017,10 @@
     position: sticky;
     top: 0;
     z-index: 3;
-    background: var(--card);
+    border-bottom-color: var(--border-strong);
+    background: var(--bg);
     color: var(--text-muted);
-    font-weight: 600;
+    font-weight: 500;
     white-space: nowrap;
   }
 
@@ -1007,16 +1029,20 @@
   }
 
   tbody tr {
+    --row-background: var(--bg);
+  }
+
+  tbody tr:hover {
     --row-background: var(--card);
   }
 
-  tbody tr:hover,
   tbody tr.checked {
-    --row-background: var(--border);
+    --row-background: var(--accent-soft);
   }
 
   td {
     background: var(--row-background);
+    transition: background-color 0.15s;
   }
 
   td a {
@@ -1078,8 +1104,6 @@
   }
 
   .select input {
-    width: auto;
-    min-height: 0;
     margin: 0;
   }
 
@@ -1102,10 +1126,17 @@
     display: inline-flex;
     align-items: center;
     gap: 0.25rem;
+    min-height: 0;
     padding: 0;
-    border-radius: var(--radius);
+    border: 0;
+    border-radius: 0;
     background: none;
     color: inherit;
+  }
+
+  .sort:hover:not(:disabled) {
+    background: none;
+    color: var(--text);
   }
 
   .sort.sorted {
@@ -1135,14 +1166,16 @@
     display: inline-grid;
     place-items: center;
     width: 1.75rem;
+    min-height: 0;
     height: 1.75rem;
     padding: 0;
+    border: 0;
     border-radius: var(--radius);
     background: none;
     color: inherit;
   }
 
-  .icon:hover,
+  .icon:hover:not(:disabled),
   .icon.active {
     background: var(--accent-soft);
     color: var(--accent);
@@ -1156,33 +1189,25 @@
     max-width: min(20rem, calc(100vw - 3rem));
     max-height: 60dvh;
     margin: 0;
-    padding: 1rem;
+    padding: 1.25rem;
     overflow: auto;
     border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
+    border-radius: var(--radius);
     background: var(--surface);
     color: var(--text);
-    box-shadow: 0 0.5rem 1.5rem rgb(0 0 0 / 0.15);
+    box-shadow: var(--shadow);
     font-weight: 400;
     white-space: normal;
   }
 
-  /* The organizer layout styles fieldsets as two-column cards, which menus don't use. */
   .menu fieldset {
     display: grid;
-    grid-template-columns: 1fr;
     gap: 0.5rem;
-    margin: 0;
-    padding: 0;
-    border-radius: 0;
-    background: none;
   }
 
   .menu legend {
-    margin-bottom: 0.25rem;
-    font-family: inherit;
-    font-size: 1rem;
-    font-weight: 600;
+    margin-bottom: 0.5rem;
+    font-weight: 700;
   }
 
   .menu label {
@@ -1204,15 +1229,7 @@
   .confirm {
     box-sizing: border-box;
     width: min(32rem, calc(100vw - 2rem));
-    padding: 1.5rem;
-    border: none;
-    border-radius: var(--radius-lg);
-    background: var(--bg);
-    color: var(--text);
-  }
-
-  .confirm::backdrop {
-    background: var(--backdrop);
+    padding: 2rem;
   }
 
   .confirm h2 {
@@ -1239,14 +1256,6 @@
     max-height: none;
     padding: 0;
     overflow: hidden;
-    border: none;
-    border-radius: var(--radius-lg);
-    background: var(--bg);
-    color: var(--text);
-  }
-
-  .review::backdrop {
-    background: var(--backdrop);
   }
 
   .panel {

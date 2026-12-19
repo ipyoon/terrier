@@ -5,10 +5,11 @@
   import { api } from "$lib/api/client";
   import type { components } from "$lib/api/schema";
   import { ApplicationEditor } from "$lib/applications/editor.svelte";
-  import { statusPill } from "$lib/applications/forms";
+  import { statusLabel } from "$lib/applications/forms";
   import { fetchApplication, fetchHackathon, OFFLINE } from "$lib/applications/requests";
   import ApplicantPage from "$lib/applications/ApplicantPage.svelte";
   import ApplicationSteps from "$lib/applications/ApplicationSteps.svelte";
+  import Hero from "$lib/components/art/Hero.svelte";
   import { uploadFile } from "$lib/applications/upload";
   import { loadSession, loginUrl } from "$lib/auth";
   import { canonicalAnswer, canonicalAnswers } from "$lib/forms/answers";
@@ -49,6 +50,7 @@
   const closesAt = $derived(editor?.form.closesAt ?? null);
   const status = $derived(editor?.status ?? null);
   const decided = $derived(status !== null && status !== "pending");
+  const welcomed = $derived(status === "accepted" && application?.attendance_status !== "declined");
 
   // Reviewers see the submitted revision, so a locked application shows it rather than the draft.
   const lockedAnswers = $derived(status === null ? (application?.draft_data ?? {}) : (application?.data ?? {}));
@@ -80,7 +82,7 @@
     ),
   );
 
-  const pill = $derived(statusPill(application ?? {}, kind));
+  const pill = $derived(statusLabel(application ?? {}, kind));
 
   const closedMessage = $derived.by(() => {
     if (!other) return "The application deadline has passed.";
@@ -331,7 +333,19 @@
   <title>{other ? `${other.title}: ${settings?.name}` : (settings?.name ?? "Terrier")}</title>
 </svelte:head>
 
-<ApplicantPage hackathonName={settings?.name} wide={Boolean(editor?.editable && !receipt)}>
+{#snippet actions()}
+  {#if editor && !loading && !problem && !signedOut}
+    <div class="account-actions">
+      <a href={`/hackathons/${editor.slug}/forms/`}>Your forms</a>
+      <button type="button" class="quiet" disabled={signingOut || withdrawing || responding || submitting || uploadsInFlight > 0} onclick={signOut}>
+        {signingOut ? "Signing out..." : "Sign out"}
+      </button>
+      {#if signOutError}<p role="alert">{signOutError}</p>{/if}
+    </div>
+  {/if}
+{/snippet}
+
+<ApplicantPage hackathonName={settings?.name} wide={Boolean(editor?.editable && !receipt)} {actions}>
   {#if loading}
     <div class="sheet">
       <p role="status">Loading your {name}...</p>
@@ -341,26 +355,16 @@
       <p role="alert">{problem}</p>
     </div>
   {:else if signedOut}
-    <div class="sheet">
+    <Hero>
       <h1>{formSlug === undefined ? "Apply" : "Sign in"}</h1>
-      <p>
-        You're signed out.
-        <a href={loginUrl(formSlug === undefined ? "university" : undefined)} rel="external" onclick={() => (signingIn = true)}>Sign in</a>
-        to continue your {name}.
-      </p>
-    </div>
+      <p>You're signed out. Sign in to continue your {name}.</p>
+      <a class="button" href={loginUrl(formSlug === undefined ? "university" : undefined)} rel="external" onclick={() => (signingIn = true)}>Sign in</a>
+    </Hero>
   {:else if editor}
     {@const hackathon = editor.hackathon}
 
-    <div class="account-actions">
-      <a href={`/hackathons/${editor.slug}/forms/`}>Your forms</a>
-      <button type="button" class="secondary" disabled={signingOut || withdrawing || responding || submitting || uploadsInFlight > 0} onclick={signOut}>
-        {signingOut ? "Signing out..." : "Sign out"}
-      </button>
-      {#if signOutError}<p role="alert">{signOutError}</p>{/if}
-    </div>
-
-    {#if status === "pending" && kind === "decision" && !editor.signedOut}
+    {#snippet withdrawal()}
+    {#if status === "pending" && kind === "decision" && !editor?.signedOut}
       <div class="withdrawal">
         {#if confirmWithdrawal}
           <p>Withdraw this {name}? You won't be able to resubmit it.</p>
@@ -372,19 +376,20 @@
             withdrawalError = null;
           }}>Keep {name}</button>
         {:else}
-          <button type="button" class="secondary" onclick={() => (confirmWithdrawal = true)}>Withdraw {name}</button>
+          <button type="button" class="quiet danger" onclick={() => (confirmWithdrawal = true)}>Withdraw {name}</button>
         {/if}
       </div>
     {/if}
     {#if withdrawalError}<p role="alert">{withdrawalError}</p>{/if}
+    {/snippet}
 
     {#snippet badge()}
       {#if application}
-        <span class="pill {pill.kind}">{pill.label}</span>
+        <span class="status-label {pill.kind}">{pill.label}</span>
       {/if}
     {/snippet}
 
-    <!-- The pill names the status, so these lines add only what it does not say. -->
+    <!-- The label names the status, so these lines add only what it does not say. -->
     {#snippet details()}
       <section class="status" aria-label="Form status">
         {#if !application}
@@ -477,8 +482,8 @@
     {:else if withdrawing}
       <div class="sheet"><p role="status">Withdrawing your {name}...</p></div>
     {:else if receipt && application?.status === "pending"}
-      <section class="sheet receipt" aria-labelledby="receipt-heading">
-        <span class="receipt-icon" aria-hidden="true"></span>
+      <Hero>
+        {@render badge()}
         <h1 id="receipt-heading" tabindex="-1" bind:this={receiptHeading}>
           {receipt === "submitted" ? `${other ? "Response" : "Application"} submitted` : "Changes saved"}
         </h1>
@@ -494,11 +499,10 @@
           {/if}
         </p>
         {#if editor.editable}<p>{editHint}</p>{/if}
-        {@render badge()}
         <button type="button" onclick={viewApplication}>
           {receipt === "submitted" ? "View" : "Return to"} {name}
         </button>
-      </section>
+      </Hero>
     {:else if editor.editable}
       <ApplicationSteps
         {name}
@@ -541,14 +545,12 @@
         {/snippet}
       </ApplicationSteps>
     {:else}
-      <div class="sheet">
-        <div class="page-head">
-          <h1>{other?.title ?? `Apply to ${hackathon.settings.name}`}</h1>
-          {@render badge()}
-        </div>
+      <Hero art={welcomed}>
+        {@render badge()}
+        <h1>{other?.title ?? `Apply to ${hackathon.settings.name}`}</h1>
         {@render details()}
         {@render notices()}
-      </div>
+      </Hero>
       <FormRenderer
         form={editor.form.schema}
         answers={lockedAnswers}
@@ -557,14 +559,12 @@
         requiredHint={false}
       />
     {/if}
+    {#if !signingOut && !withdrawing}{@render withdrawal()}{/if}
   {/if}
   {#if settings?.bug_report_url || contactEmail}
     <nav class="support-links" aria-label="Support">
       {#if contactEmail}
         <a href={`mailto:${encodeURIComponent(contactEmail).replace("%40", "@")}`}>Contact us</a>
-      {/if}
-      {#if contactEmail && settings?.bug_report_url}
-        <span class="support-divider" aria-hidden="true"></span>
       {/if}
       {#if settings?.bug_report_url}
         <a href={settings.bug_report_url} target="_blank" rel="noopener noreferrer">Report a problem</a>
@@ -574,136 +574,77 @@
 </ApplicantPage>
 
 <style>
-  .pill.rejected {
-    background: color-mix(in srgb, var(--error) 12%, var(--surface));
-    color: color-mix(in srgb, var(--error) 75%, var(--text));
-  }
-
-  .support-links {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: center;
-    gap: 0.25rem 0.625rem;
-    margin-top: 0.75rem;
-  }
-
-  .support-links a {
-    display: inline-flex;
-    align-items: center;
-    min-height: 2.75rem;
-    padding: 0 0.25rem;
-    color: var(--text-muted);
-    font-size: 0.875rem;
-    text-decoration: underline;
-    text-decoration-color: transparent;
-    text-underline-offset: 0.2em;
-  }
-
-  .support-links a:hover,
-  .support-links a:focus-visible {
-    color: var(--text);
-    text-decoration-color: currentColor;
-  }
-
-  .support-links a:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-    border-radius: 0.25rem;
-  }
-
-  .support-divider {
-    width: 0.1875rem;
-    height: 0.1875rem;
-    border-radius: 50%;
-    background: var(--text-muted);
-  }
-
-  .attendance-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-  }
-
   .account-actions {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem 1rem;
-    margin-bottom: 1rem;
+    gap: 0 1.5rem;
+  }
+
+  .account-actions p {
+    margin: 0;
   }
 
   .account-actions a {
     color: var(--text);
   }
 
+  .attendance-actions,
   .withdrawal {
-    margin-bottom: 1rem;
-  }
-
-  .intro-copy {
-    margin: .5rem 0 0;
-    color: var(--text-muted);
-    white-space: pre-line;
-  }
-
-  .receipt {
-    display: grid;
-    justify-items: center;
-    gap: .875rem;
-    text-align: center;
-  }
-
-  .receipt h1:focus {
-    outline: none;
-  }
-
-  .receipt p {
-    max-width: 34ch;
-    margin: 0;
-    color: var(--text-muted);
-  }
-
-  .receipt-icon {
-    display: grid;
-    width: 3.25rem;
-    height: 3.25rem;
-    place-items: center;
-    border: 2px solid currentColor;
-    border-radius: 50%;
-    color: var(--success);
-  }
-
-  .receipt-icon::before {
-    width: 1.125rem;
-    height: .625rem;
-    border-bottom: 3px solid currentColor;
-    border-left: 3px solid currentColor;
-    content: "";
-    transform: translateY(-2px) rotate(-45deg);
-  }
-
-  .receipt button {
-    min-width: min(100%, 15rem);
-    margin-top: .5rem;
-  }
-
-  .page-head {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
+    gap: 0.75rem;
+  }
+
+  .attendance-actions {
+    margin-block: 1rem;
+  }
+
+  .withdrawal {
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
+  }
+
+  :global(.hero + .withdrawal) {
+    border-top: 0;
+  }
+
+  .withdrawal p {
+    flex-basis: 100%;
+    margin: 0;
+  }
+
+  .intro-copy {
+    margin: 0.5rem 0 0;
+    white-space: pre-line;
   }
 
   .status {
-    margin-top: 0.5rem;
+    margin-top: 0.75rem;
     color: var(--text-muted);
   }
 
-  .status p:last-child {
-    margin-bottom: 0;
+  .status p {
+    margin: 0.375rem 0 0;
   }
 
+  .support-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 1.5rem;
+    margin-top: 2rem;
+  }
+
+  .support-links a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    color: var(--text-muted);
+    font-size: 0.875rem;
+  }
+
+  .support-links a:hover {
+    color: var(--text);
+  }
 </style>

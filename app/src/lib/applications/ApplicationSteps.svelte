@@ -3,6 +3,7 @@
      the organizer's full preview. -->
 <script lang="ts">
   import { tick, type Snippet } from "svelte";
+  import scottylabsDog from "$lib/assets/scottylabs-dog-only.svg";
   import { plainPrompt } from "$lib/forms/formatted-text";
   import { formFields, hiddenFields, type Identity } from "$lib/forms/form";
   import FormRenderer from "$lib/forms/FormRenderer.svelte";
@@ -42,7 +43,7 @@
     onsubmit: () => Promise<boolean>;
     /** Shown above the progress bar, such as the page title and application status. */
     intro: Snippet;
-    /** Shown beside the step count, such as the application's status pill. */
+    /** Shown beside the step count, such as the application's status label. */
     badge?: Snippet;
     /** Shown at the top of every step, such as save problems. */
     notices?: Snippet;
@@ -54,6 +55,7 @@
 
   let step = $state<string | null>(null);
   let panel: HTMLFormElement | undefined = $state();
+  let backwards = $state(false);
 
   const hidden = $derived(hiddenFields(form, answers));
   const entries = $derived((form.sections ?? []).flatMap((section, index) => {
@@ -97,6 +99,7 @@
   }
 
   async function go(next: number) {
+    backwards = next < current;
     step = entries[next]?.key ?? "review";
     if (stepKey) sessionStorage.setItem(stepKey, step);
     await tick();
@@ -120,13 +123,17 @@
   }
 </script>
 
+<!-- The dog walks along the line as the applicant moves through the form. -->
+<div class="track" aria-hidden="true" style:--progress={(current + 1) / (reviewStep + 1)}>
+  <div class="walked"></div>
+  <div class="walker">
+    {#key current}<img src={scottylabsDog} alt="" class:backwards />{/key}
+  </div>
+</div>
+
 <div class="steps">
   <div class="sidebar">
     {@render intro()}
-    <div class="bar" aria-hidden="true">
-      <div style:width="{((current + 1) / (reviewStep + 1)) * 100}%"></div>
-    </div>
-    <p class="count desktop-count">Step {current + 1} of {reviewStep + 1}</p>
     <label class="mobile-navigation">
       <span class="visually-hidden">Form section</span>
       <select value={current} onchange={(event) => void go(Number(event.currentTarget.value))}>
@@ -150,7 +157,7 @@
               <span class="number">{index + 1}</span>
               <span>{section.title}</span>
               {#if flagged[index]}
-                <span class="pill warning">Needs attention</span>
+                <span class="status-label warning">Needs attention</span>
               {/if}
             </button>
           </li>
@@ -177,6 +184,8 @@
       <p class="count">Step {current + 1} of {reviewStep + 1}</p>
       {@render badge?.()}
     </div>
+    {#key current}
+    <div class="slide" class:backwards>
     {#if current < reviewStep}
       <FormRenderer
         form={{ sections: [sections[current]] }}
@@ -200,12 +209,12 @@
           <li>
             <div class="review-heading">
               <h3>{section.title}</h3>
-              <button type="button" class="secondary edit-link" onclick={() => go(index)}>
+              <button type="button" class="quiet edit-link" onclick={() => go(index)}>
                 Edit<span class="visually-hidden"> {section.title}</span>
               </button>
             </div>
             {#if flagged[index]}
-              <span class="pill warning">Needs attention</span>
+              <span class="status-label warning">Needs attention</span>
             {/if}
             {#if visibleQuestions[index].length}
               <dl class="review-answers">
@@ -223,6 +232,8 @@
         {/each}
       </ul>
     {/if}
+    </div>
+    {/key}
     <div class="step-footer">
       {#if status}<div class="status">{@render status()}</div>{/if}
       <div class="buttons">
@@ -240,34 +251,135 @@
 </div>
 
 <style>
+  .track {
+    position: relative;
+    height: 4.25rem;
+    margin-bottom: 2.75rem;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .walked {
+    position: absolute;
+    inset: auto 0 -1px;
+    height: 2px;
+    background: var(--brand-gradient);
+    clip-path: inset(0 calc(100% - var(--progress) * 100%) 0 0);
+    transition: clip-path 0.8s cubic-bezier(0.5, 0, 0.2, 1);
+  }
+
+  /* The walker is as wide as the line, so moving it by its own width keeps the dog at the line's end. */
+  .walker {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-end;
+    transform: translateX(calc((var(--progress) - 1) * 100%));
+    pointer-events: none;
+    transition: transform 0.8s cubic-bezier(0.5, 0, 0.2, 1);
+  }
+
+  .walker img {
+    display: block;
+    height: 3.5rem;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .walked {
+      animation: draw-track 0.9s cubic-bezier(0.5, 0, 0.2, 1);
+    }
+
+    .walker {
+      animation: walk-in 0.9s cubic-bezier(0.5, 0, 0.2, 1);
+    }
+
+    .walker img {
+      transform-origin: 50% 100%;
+      animation: trot 0.8s ease-in-out;
+    }
+
+    .walker img.backwards {
+      animation-name: trot-back;
+    }
+
+    .slide {
+      animation: slide-in 0.45s var(--ease);
+    }
+
+    .slide.backwards {
+      animation-name: slide-back;
+    }
+  }
+
+  @keyframes draw-track {
+    from {
+      clip-path: inset(0 100% 0 0);
+    }
+  }
+
+  @keyframes walk-in {
+    from {
+      transform: translateX(-100%);
+    }
+  }
+
+  @keyframes trot {
+    20% {
+      transform: translateY(-5px) rotate(-5deg);
+    }
+    40% {
+      transform: translateY(0) rotate(2deg);
+    }
+    60% {
+      transform: translateY(-4px) rotate(-4deg);
+    }
+    80% {
+      transform: translateY(0) rotate(1deg);
+    }
+  }
+
+  @keyframes trot-back {
+    0%,
+    80% {
+      transform: scaleX(-1);
+    }
+    20%,
+    60% {
+      transform: scaleX(-1) translateY(-5px) rotate(-4deg);
+    }
+    40% {
+      transform: scaleX(-1) rotate(2deg);
+    }
+  }
+
+  @keyframes slide-in {
+    from {
+      opacity: 0;
+      transform: translateX(1.75rem);
+    }
+  }
+
+  @keyframes slide-back {
+    from {
+      opacity: 0;
+      transform: translateX(-1.75rem);
+    }
+  }
+
   .steps {
     display: grid;
-    grid-template-columns: minmax(12rem, 17.5rem) minmax(0, 1fr);
-    gap: clamp(1.5rem, 3vw, 3rem);
+    grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr);
+    gap: clamp(2rem, 6vw, 5.5rem);
     align-items: start;
   }
 
   .sidebar :global(h1) {
-    font-size: clamp(1.375rem, 2vw, 1.75rem);
-    line-height: 1.2;
+    margin: 0;
+    font-size: 1.75rem;
   }
 
   .mobile-navigation {
     display: none;
-  }
-
-  .bar {
-    height: 0.5rem;
-    margin-top: 1.5rem;
-    overflow: hidden;
-    border-radius: 999px;
-    background: var(--border);
-  }
-
-  .bar div {
-    height: 100%;
-    border-radius: 999px;
-    background: var(--accent);
   }
 
   .count,
@@ -286,94 +398,109 @@
   }
 
   .count {
-    margin: 0.5rem 0 1rem;
+    margin: 0;
+    font-size: 0.875rem;
   }
 
   ol {
-    margin: 0;
+    margin: 2rem 0 0;
     padding: 0;
+    border-left: 1px solid var(--border);
     list-style: none;
   }
 
   .step {
+    position: relative;
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
-    gap: 0.75rem;
+    align-items: baseline;
+    gap: 0.25rem 0.75rem;
     width: 100%;
-    margin-bottom: 0.125rem;
-    padding: 0.5rem 0.75rem;
-    border: none;
-    border-radius: var(--radius);
-    background: transparent;
-    color: var(--text);
+    padding: 0.5rem 0 0.5rem 1.25rem;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    color: var(--text-muted);
     font-weight: 400;
     text-align: left;
   }
 
+  .step:hover:not(:disabled) {
+    background: none;
+    color: var(--text);
+  }
+
+  .step::before {
+    position: absolute;
+    inset: 0 auto 0 -1px;
+    width: 3px;
+    background: var(--accent);
+    content: "";
+    transform: scaleY(0);
+    transition: transform 0.35s var(--ease);
+  }
+
   .step.current {
-    background: var(--surface);
+    color: var(--text);
     font-weight: 700;
   }
 
+  .step.current::before {
+    transform: scaleY(1);
+  }
+
   .number {
-    display: inline-grid;
-    flex: none;
-    place-items: center;
-    width: 2rem;
-    height: 2rem;
-    border: 1px solid var(--text);
-    border-radius: 999px;
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
     font-weight: 400;
   }
 
-  .current .number {
-    border-color: var(--accent);
-    background: var(--accent);
-    color: var(--on-accent);
+  .panel {
+    min-width: 0;
   }
 
   .panel:focus {
     outline: none;
   }
 
+  .sidebar + .panel {
+    max-width: none;
+    padding-top: 0;
+  }
+
   .panel-head {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 1rem;
-    margin-bottom: 1rem;
+    margin-bottom: 0.5rem;
   }
 
-  .panel-head .count {
-    margin: 0;
-  }
-
-  .panel-head :global(.pill) {
-    margin-left: auto;
-  }
-
-  /* The panel is the card, so the section inside it is not one too. */
   .panel :global(.form-section) {
     margin: 0;
     padding: 0;
-    border: none;
-    background: none;
+    border: 0;
   }
 
-  h2 {
-    margin: 0 0 0.25rem;
-    font-size: 1.5rem;
-    font-weight: 500;
+  h2,
+  .panel :global(.form-section h2) {
+    margin: 0 0 0.5rem;
+    font-size: 2rem;
+    font-weight: 700;
+  }
+
+  .description {
+    margin: 0;
   }
 
   .review {
-    margin: 1.5rem 0 0;
+    margin: 2rem 0 0;
     padding: 0;
     list-style: none;
   }
 
   .review li {
-    padding: 1rem 0;
+    padding: 1.25rem 0;
     border-top: 1px solid var(--border);
   }
 
@@ -381,50 +508,55 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: .75rem;
+    gap: 0.75rem;
   }
 
   .review-answers {
     display: grid;
-    gap: .75rem;
-    margin: .75rem 0 0;
+    gap: 1rem;
+    margin: 0.75rem 0 0;
     overflow-wrap: anywhere;
   }
 
   .review-answers dt {
     color: var(--text-muted);
-    font-size: .875rem;
+    font-size: 0.875rem;
   }
 
   .review-answers dd {
-    margin: .125rem 0 0;
+    margin: 0;
     white-space: pre-wrap;
   }
 
   h3 {
     margin: 0;
-    font-size: 1.125rem;
-    font-weight: 500;
+    font-size: 1.25rem;
+    font-weight: 700;
   }
 
   .review .description {
-    margin: .25rem 0 0;
-    font-size: .875rem;
+    margin: 0.25rem 0 0;
+    font-size: 0.875rem;
     overflow-wrap: anywhere;
   }
 
   .edit-link {
     flex: none;
-    min-width: 4.5rem;
-    border-radius: var(--radius);
   }
 
   .step-footer {
-    display: grid;
-    gap: .875rem;
-    margin-top: 1.75rem;
-    padding-top: 1rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-top: 2.5rem;
+    padding-top: 1.25rem;
     border-top: 1px solid var(--border);
+  }
+
+  .status {
+    font-size: 0.875rem;
   }
 
   .status :global(p) {
@@ -433,13 +565,8 @@
 
   .buttons {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
     flex-wrap: wrap;
-    gap: .75rem;
-  }
-
-  .buttons :global(button:last-child) {
+    gap: 0.75rem;
     margin-left: auto;
   }
 
@@ -452,29 +579,33 @@
     white-space: nowrap;
   }
 
-  /* Phones show the progress bar and step count; the review step lists every section. */
+  /* Phones show the track and step count; the review step lists every section. */
   @media (max-width: 48rem) {
-    .steps {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 1rem;
+    .track {
+      height: 3.25rem;
+      margin-bottom: 1.75rem;
     }
 
-    nav,
-    .desktop-count {
+    .walker img {
+      height: 2.75rem;
+    }
+
+    .steps {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 2rem;
+    }
+
+    nav {
       display: none;
     }
 
     .mobile-navigation {
       display: block;
-      margin-top: .75rem;
+      margin-top: 1rem;
     }
 
     .mobile-navigation select {
       min-width: 0;
-    }
-
-    .review li {
-      gap: .75rem;
     }
   }
 </style>

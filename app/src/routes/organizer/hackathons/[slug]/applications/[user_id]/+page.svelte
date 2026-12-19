@@ -11,9 +11,9 @@
 
 <p>
   {#if data.other}
-    <a href={`../?form=${data.other.slug}`}>Back to {data.other.title} responses</a>
+    <a class="back" href={`../?form=${data.other.slug}`}>Back to {data.other.title} responses</a>
   {:else}
-    <a href="../">Back to applications</a>
+    <a class="back" href="../">Back to applications</a>
   {/if}
 </p>
 
@@ -26,9 +26,3 @@
     confirmationDeadline={data.other ? null : data.hackathon.settings.confirmation_deadline}
   />
 {/key}
-
-<style>
-  a {
-    color: var(--text);
-  }
-</style>

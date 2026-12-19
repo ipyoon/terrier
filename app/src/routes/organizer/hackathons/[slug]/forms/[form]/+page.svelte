@@ -52,7 +52,7 @@
   }
 </script>
 
-<p><a href="../">Back to forms</a></p>
+<p><a class="back" href="../">Back to other forms</a></p>
 <h1>{title}</h1>
 
 <FormWorkspace
@@ -67,9 +67,3 @@
     <h2>Questions</h2>
   {/snippet}
 </FormWorkspace>
-
-<style>
-  a {
-    color: var(--text);
-  }
-</style>

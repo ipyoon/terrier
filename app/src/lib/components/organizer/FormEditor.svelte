@@ -785,11 +785,11 @@
                         {/if}
 
                         {#if isChoiceType(field.type)}
-                            <div>
+                            <div class="options">
                                 <h4>Options</h4>
 
                                 {#each field.options ?? [] as option, optionIndex (option.id)}
-                                    <div>
+                                    <div class="option">
                                         <label>
                                             Option {optionIndex + 1}:
                                             <input
@@ -801,6 +801,7 @@
 
                                         <button
                                             type="button"
+                                            class="quiet"
                                             onclick={() => removeOption(field, option.id)}
                                         >
                                             Remove option
@@ -983,9 +984,9 @@
         top: 0;
         z-index: 1;
         margin: 0 0 1rem;
-        padding: .625rem .75rem;
-        border-radius: var(--radius);
-        background: var(--accent-soft);
+        padding: .75rem 0 .75rem 1.25rem;
+        border-left: 2px solid var(--accent);
+        background: var(--bg);
     }
 
     .move-controls p {
@@ -1034,16 +1035,20 @@
         display: none;
     }
 
+    .section-links {
+        border-left: 1px solid var(--border);
+    }
+
     .section-nav a {
-        padding: .625rem .75rem;
-        border-radius: var(--radius);
-        color: var(--text);
+        padding: .5rem 0 .5rem 1.25rem;
+        color: var(--text-muted);
         overflow-wrap: anywhere;
         text-decoration: none;
+        transition: color .2s;
     }
 
     .section-nav a:hover {
-        background: var(--accent-soft);
+        color: var(--text);
     }
 
     .section-nav button {
@@ -1053,22 +1058,18 @@
 
     .sections {
         display: grid;
-        gap: 1.5rem;
+        gap: 3.5rem;
         min-width: 0;
     }
 
     .section {
-        padding: clamp(.875rem, 3vw, 1.75rem);
-        border: 1px solid var(--border);
-        border-radius: var(--radius-lg);
-        background: var(--surface);
         min-width: 0;
         scroll-margin-top: 1rem;
     }
 
     .section h2 {
         margin: 0;
-        font-size: 1.25rem;
+        font-size: 1.5rem;
         overflow-wrap: anywhere;
     }
 
@@ -1114,6 +1115,11 @@
         border: 1px solid var(--border);
         border-radius: var(--radius);
         background: var(--surface);
+        transition: border-color .2s;
+    }
+
+    .question:hover {
+        border-color: var(--border-strong);
     }
 
     .question.editing {
@@ -1140,19 +1146,38 @@
         text-align: left;
         background: transparent;
         border: 0;
+        border-radius: 0;
         overflow-wrap: anywhere;
     }
 
-    .question-header .question-toggle:hover,
-    .question-header .question-toggle[aria-expanded="true"] {
-        background: var(--accent-soft);
+    .question-header .question-toggle:active {
+        transform: none;
+    }
+
+    .option {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: end;
+        gap: 0 1.25rem;
+    }
+
+    .option label {
+        flex: 1 1 12rem;
+    }
+
+    .option p {
+        flex-basis: 100%;
+        margin: .375rem 0 0;
+        color: var(--error);
+        font-size: .875rem;
+    }
+
+    .options > button {
+        margin: 1.25rem .5rem 0 0;
     }
 
     .file-settings {
-        margin-top: 1rem;
-        padding: .875rem;
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
+        margin-top: 1.25rem;
     }
 
     .file-settings h4 {
@@ -1201,12 +1226,15 @@
     }
 
     .question .question-settings {
-        margin: 0;
-        padding: 1rem;
-        border: 0;
+        padding: 1.25rem;
         border-top: 1px solid var(--border);
-        border-radius: 0;
-        background: transparent;
+    }
+
+    .section > p,
+    .row > p {
+        margin: .375rem 0 .75rem;
+        color: var(--error);
+        font-size: .875rem;
     }
 
     .field-error {
@@ -1279,6 +1307,6 @@
         z-index: 5;
         pointer-events: none;
         border-radius: 3px;
-        background: var(--accent);
+        background: var(--brand-gradient);
     }
 </style>

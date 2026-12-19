@@ -188,9 +188,6 @@
   form {
     display: grid;
     gap: 1.25rem;
-    border: 1px solid var(--border, #dedede);
-    border-radius: 1rem;
-    padding: clamp(1rem, 3vw, 1.5rem);
   }
 
   .enable, .actions {
@@ -231,9 +228,8 @@
   }
 
   .preview {
-    border: 1px solid var(--border, #dedede);
-    border-radius: 0.75rem;
-    padding: 1rem;
+    padding-left: 1.5rem;
+    border-left: 1px solid var(--border);
     overflow-wrap: anywhere;
   }
 
@@ -244,7 +240,7 @@
   .subject {
     font-weight: 600;
     padding-bottom: 0.75rem;
-    border-bottom: 1px solid var(--border, #dedede);
+    border-bottom: 1px solid var(--border);
   }
 
   .message {
@@ -264,21 +260,17 @@
     flex-wrap: wrap;
     gap: 0.5rem;
     font-size: 0.875rem;
-    color: var(--text-muted, #595959);
+    color: var(--text-muted);
   }
 
   .placeholder-key {
+    min-height: 0;
     padding: 0.125rem 0.5rem;
-    border: 1px solid var(--line, #d5d5d5);
-    border-bottom-width: 2px;
-    border-radius: 0.375rem;
-    background: var(--surface, white);
-    color: var(--accent, #2048dc);
+    border-color: var(--border-strong);
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--accent);
     font-size: inherit;
-  }
-
-  .placeholder-key:hover {
-    border-color: currentColor;
   }
 
   .hint {

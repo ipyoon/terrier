@@ -308,13 +308,13 @@
 
 <style>
   .field {
-    margin-block: 1rem;
+    margin-block: 1.5rem;
   }
   .prompt {
     display: flex;
     align-items: baseline;
     gap: .3rem;
-    margin-bottom: .5rem;
+    margin-bottom: .125rem;
     font-weight: 500;
   }
 
@@ -328,16 +328,12 @@
   .error {
     color: var(--error);
   }
-  fieldset {
-    border: none;
-    padding: 0;
-  }
   .choice {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
     gap: .375rem .75rem;
-    margin-block: .25rem;
+    margin-block: .375rem;
   }
 
   .dropdown select {
@@ -349,8 +345,8 @@
 
   .choice label {
     display: inline-flex;
-    align-items: baseline;
-    gap: .375rem;
+    align-items: center;
+    gap: .625rem;
   }
   .mark {
     color: var(--error);
@@ -360,9 +356,15 @@
     display: grid;
     gap: .75rem;
     margin-top: .5rem;
-    padding: .875rem;
-    border: 1px solid var(--border);
+    padding: 1.25rem;
+    border: 1px dashed var(--border-strong);
     border-radius: var(--radius);
+    transition: border-color .2s;
+  }
+
+  .upload-panel:hover,
+  .upload-panel:focus-within {
+    border-color: var(--accent);
   }
 
   .upload-actions {
@@ -376,16 +378,17 @@
     position: relative;
     display: inline-grid;
     place-items: center;
-    min-height: 2.75rem;
-    padding: .5rem .875rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface);
-    font-weight: 600;
+    min-height: 2.5rem;
+    padding: 0 1.25rem;
+    border: 1px solid var(--action);
+    border-radius: 999px;
+    font-weight: 500;
+    transition: color .2s, border-color .2s;
   }
 
   .file-picker:not(.disabled):hover {
-    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
   }
 
   .file-picker:focus-within {

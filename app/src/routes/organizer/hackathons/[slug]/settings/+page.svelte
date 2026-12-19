@@ -152,10 +152,12 @@
   <HackathonSettingsForm mode="edit" initial={hackathon.settings} onSubmit={save} />
 {/key}
 
-<section class="danger-zone">
+<section class="ledger danger-zone">
   <h2>Deactivate hackathon</h2>
-  <p>Hides this hackathon from everyone. This can't be undone from this screen.</p>
-  <button type="button" class="danger" onclick={deactivate}>Deactivate hackathon</button>
+  <div class="wide">
+    <p>Hides this hackathon from everyone. This can't be undone from this screen.</p>
+    <button type="button" class="danger" onclick={deactivate}>Deactivate hackathon</button>
+  </div>
 </section>
 
 {#if toast}
@@ -172,3 +174,13 @@
     <button type="button" onclick={reload}>Reload</button>
   </div>
 </dialog>
+
+<style>
+  .danger-zone {
+    margin-top: 3rem;
+  }
+
+  .danger-zone p {
+    margin: 0 0 1rem;
+  }
+</style>

@@ -25,6 +25,14 @@
   }
 
   let now = $state(Date.now());
+
+  /** The first deadline still ahead, which the current stage runs up to. */
+  const upcoming = $derived(deadlines.findIndex(({ at }) => new Date(at).getTime() > now));
+
+  function stage(index: number) {
+    if (upcoming === -1 || index < upcoming) return "past";
+    return index === upcoming ? "current" : "ahead";
+  }
   const phase = $derived(phaseFor(new Date(now)));
 
   onMount(() => {
@@ -98,14 +106,26 @@
   }
 </script>
 
-<div class="page-head">
-  <h1>{settings.name}</h1>
-  <span class="pill">{phase}</span>
-</div>
+<span class="status-label">{phase}</span>
+<h1>{settings.name}</h1>
 
-<div class="cards">
-  <section class="card">
-    <h2>Applications you can view</h2>
+<section aria-labelledby="deadlines">
+  <h2 id="deadlines" class="visually-hidden">Deadlines</h2>
+  <ol class="timeline">
+    {#each deadlines as deadline, index (deadline.label)}
+      <li class={stage(index)}>
+        <span>{deadline.label}</span>
+        <strong>{fromNow(deadline.at)}</strong>
+        <span class="muted">{dateFormat.format(new Date(deadline.at))}</span>
+      </li>
+    {/each}
+  </ol>
+  <a href={`/organizer/hackathons/${hackathon.slug}/settings/`}>Edit deadlines</a>
+</section>
+
+<section class="ledger applications">
+  <h2>Applications you can view</h2>
+  <div class="wide">
     {#if applicationsError}
       <p class="muted" role="alert">{applicationsError}</p>
       <button type="button" onclick={retry}>Try again</button>
@@ -116,76 +136,107 @@
       {#if total === 0}
         <p class="muted">No applications are visible to you.</p>
       {:else}
-        <ul class="rows">
+        <ul>
           {#each Object.entries(byStatus) as [status, count] (status)}
             <li><span class="status">{status}</span><strong>{count}</strong></li>
           {/each}
         </ul>
       {/if}
     {/if}
-  </section>
-
-  <section class="card">
-    <h2>Deadlines</h2>
-    <ul class="rows">
-      {#each deadlines as deadline (deadline.label)}
-        <li>
-          <span>{deadline.label}</span>
-          <span class="when">
-            <strong>{fromNow(deadline.at)}</strong>
-            <span class="muted">{dateFormat.format(new Date(deadline.at))}</span>
-          </span>
-        </li>
-      {/each}
-    </ul>
-    <a class="card-link" href={`/organizer/hackathons/${hackathon.slug}/settings/`}>Edit deadlines</a>
-  </section>
-</div>
+  </div>
+</section>
 
 <style>
-  .page-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
+  h1 {
+    margin: 0.75rem 0 3rem;
+    font-size: clamp(2.5rem, 5.5vw, 4rem);
+    line-height: 1.05;
+    letter-spacing: -0.02em;
+    overflow-wrap: anywhere;
   }
 
-  .cards {
+  /* Each stage is a stretch of line: solid once past, the gradient while it runs, pale when ahead. */
+  .timeline {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 1.5rem;
-  }
-
-  .card {
-    padding: 1.5rem 2rem 2rem;
-    border-radius: var(--radius-lg);
-    background: var(--card);
-  }
-
-  .card h2 {
     margin: 0 0 1rem;
-    font-size: 1.25rem;
+    padding: 0;
+    list-style: none;
   }
 
-  .stat {
-    margin: 0 0 1rem;
-    font-size: 3rem;
+  .timeline li {
+    position: relative;
+    display: grid;
+    gap: 0.125rem;
+    padding-top: 1.25rem;
+    color: var(--text-muted);
+  }
+
+  .timeline li::before {
+    position: absolute;
+    inset: 0 0 auto;
+    height: 3px;
+    background: var(--border);
+    content: "";
+  }
+
+  .timeline .past::before {
+    background: var(--text);
+  }
+
+  .timeline .current::before {
+    background: var(--brand-gradient);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .timeline .current::before {
+      transform-origin: left;
+      animation: run 1s 0.15s var(--ease) both;
+    }
+  }
+
+  @keyframes run {
+    from {
+      transform: scaleX(0);
+    }
+  }
+
+  .timeline strong {
+    font-size: 1.75rem;
     font-weight: 700;
-    line-height: 1;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
   }
 
-  .rows {
+  .timeline .current {
+    color: var(--text);
+  }
+
+  .applications {
+    margin-top: 3rem;
+  }
+
+  .applications .stat {
+    margin: 0 0 1.5rem;
+    color: var(--text);
+    font-size: 5rem;
+    font-weight: 700;
+    line-height: 0.9;
+    letter-spacing: -0.03em;
+  }
+
+  ul {
     margin: 0;
     padding: 0;
     list-style: none;
   }
 
-  .rows li {
+  ul li {
     display: flex;
     justify-content: space-between;
     gap: 1rem;
-    padding: 0.6rem 0;
+    padding: 0.625rem 0;
     border-top: 1px solid var(--border);
   }
 
@@ -193,27 +244,24 @@
     text-transform: capitalize;
   }
 
-  .when {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-  }
-
-  .muted {
-    margin: 0;
+  .muted,
+  .applications .muted {
+    margin: 0 0 0.75rem;
     color: var(--text-muted);
     font-size: 0.875rem;
   }
 
-  .card-link {
-    display: inline-block;
-    margin-top: 1rem;
-    color: var(--accent);
-    font-weight: 600;
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   @media (max-width: 40rem) {
-    .cards {
+    .timeline {
       grid-template-columns: minmax(0, 1fr);
     }
   }

@@ -14,11 +14,11 @@
     { label: "Settings", href: `${base}/settings/`, exact: false },
     { label: "Application form", href: `${base}/form/`, exact: false },
     { label: "Applications", href: `${base}/applications/`, exact: false },
-    { label: "Forms", href: `${base}/forms/`, exact: false },
+    { label: "Other forms", href: `${base}/forms/`, exact: false },
   ]);
 
   function isActive(href: string, exact: boolean) {
-    // Responses to another form use the applications pages, but belong to the Forms tab.
+    // Responses to another form use the applications pages, but belong to the Other forms tab.
     const path = page.url.searchParams.has("form") ? `${base}/forms/` : page.url.pathname;
 
     return exact ? path === href : path.startsWith(href);
@@ -26,137 +26,195 @@
 </script>
 
 <div class="organizer">
-  <div class="container">
-    <header class="topbar">
+  <header class="topbar">
+    <div class="container">
       <div class="brand-row">
         <Brand section="Organizer" />
-        <img class="mascot" src={scottylabsDog} alt="" />
+        <img class="mascot" class:alone={!slug} src={scottylabsDog} alt="" />
       </div>
       {#if slug}
         <nav aria-label="Organizer pages">
           {#each tabs as tab (tab.href)}
             <a href={tab.href} aria-current={isActive(tab.href, tab.exact) ? "page" : undefined}>
               {tab.label}
+              {#if isActive(tab.href, tab.exact)}<span class="marker"></span>{/if}
             </a>
           {/each}
         </nav>
       {/if}
-    </header>
+    </div>
+  </header>
 
-    <main class="content">
-      {@render children()}
-    </main>
-  </div>
+  <main class="container content">
+    {@render children()}
+  </main>
 </div>
 
 <style>
-  .organizer {
-    padding: 2rem;
-  }
-
   .container {
-    max-width: 67.5rem;
+    box-sizing: border-box;
+    max-width: 72rem;
     margin: 0 auto;
+    padding-inline: 2rem;
   }
 
-  /* Header with the ScottyLabs gradient as its bottom line. */
   .topbar {
-    margin-bottom: 2rem;
-    padding-bottom: 2px;
-    background: var(--brand-gradient) bottom / 100% 2px no-repeat;
+    border-bottom: 1px solid var(--border-strong);
+    view-transition-name: topbar;
+  }
+
+  .topbar .container {
+    position: relative;
+    padding-top: 1.75rem;
   }
 
   .brand-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
-    margin-bottom: 0.75rem;
+    margin-bottom: 1.25rem;
   }
 
+  /* The dog stands on the header's line. */
   .mascot {
+    position: absolute;
+    right: 2rem;
+    bottom: -1px;
     display: block;
-    height: 4rem;
     width: auto;
+    height: 4rem;
+    transform-origin: 30% 100%;
+    transition: transform 0.4s cubic-bezier(0.3, 1.6, 0.5, 1);
+  }
+
+  .mascot:hover {
+    transform: rotate(-5deg);
   }
 
   nav {
     display: flex;
     flex-wrap: wrap;
-    gap: 1.5rem;
+    gap: 0 1.75rem;
+    padding-right: 6rem;
   }
 
   nav a {
-    padding: 0 0 0.75rem;
+    position: relative;
+    padding: 0.25rem 0 0.75rem;
     color: var(--text-muted);
     text-decoration: none;
+    transition: color 0.2s;
   }
 
-  nav a:hover {
+  nav a:hover,
+  nav a[aria-current="page"] {
     color: var(--text);
   }
 
   nav a[aria-current="page"] {
-    background: var(--brand-gradient) bottom / 100% 3px no-repeat;
-    color: var(--text);
-    font-weight: 600;
-  }
-
-  @media (max-width: 30rem) {
-    .organizer {
-      padding: 1rem;
-    }
-
-    .mascot {
-      display: none;
-    }
-
-    nav {
-      gap: 0 1rem;
-    }
-  }
-
-  /* Form sections are gray rounded cards with fields in two columns. */
-  .organizer :global(fieldset) {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0 1.5rem;
-    margin: 0 0 1.5rem;
-    padding: 1.5rem 2rem 2rem;
-    border: none;
-    border-radius: var(--radius-lg);
-    background: var(--card);
-  }
-
-  .organizer :global(fieldset.three) {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .organizer :global(legend) {
-    float: left;
-    grid-column: 1 / -1;
-    margin: 0 0 0.5rem;
-    padding: 0;
-    font-family: var(--font-heading);
-    font-size: 1.25rem;
-    font-weight: 700;
-  }
-
-  .organizer :global(.field.wide),
-  .organizer :global(fieldset > p) {
-    grid-column: 1 / -1;
-  }
-
-  .organizer :global(label) {
-    display: block;
-    margin-top: 0.75rem;
     font-weight: 500;
   }
 
-  .organizer :global(fieldset p),
+  .marker {
+    position: absolute;
+    inset: auto 0 -1px;
+    height: 3px;
+    background: var(--brand-gradient);
+    view-transition-name: tab-marker;
+  }
+
+  .content {
+    padding-block: 2.5rem 5rem;
+    view-transition-name: page;
+  }
+
+  @media (max-width: 40rem) {
+    .container {
+      padding-inline: 1rem;
+    }
+
+    .topbar .container {
+      padding-top: 1.25rem;
+    }
+
+    .mascot {
+      right: 1rem;
+      height: 3rem;
+    }
+
+    /* The tabs take the width, so the dog stands beside the name instead. */
+    .mascot:not(.alone) {
+      top: 0.75rem;
+      bottom: auto;
+      height: 2.5rem;
+    }
+
+    nav {
+      gap: 0 1.25rem;
+      padding-right: 0;
+    }
+
+    .content {
+      padding-top: 1.5rem;
+    }
+  }
+
+  /* A titled block of a page: its name on the left, its contents on the right, a line above. */
+  .organizer :global(.ledger) {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 2.5rem;
+    padding: 1.75rem 0 2.75rem 17rem;
+    border-top: 1px solid var(--border);
+  }
+
+  .organizer :global(.ledger.three) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .organizer :global(.ledger > legend),
+  .organizer :global(.ledger > h2) {
+    position: absolute;
+    top: 1.75rem;
+    left: 0;
+    box-sizing: border-box;
+    width: 15rem;
+    margin: 0;
+    font-family: var(--font-heading);
+    font-size: 1.25rem;
+    font-weight: 700;
+    line-height: 1.3;
+  }
+
+  .organizer :global(.ledger > .wide),
+  .organizer :global(.ledger > p) {
+    grid-column: 1 / -1;
+  }
+
+  .organizer :global(:where(label)) {
+    display: block;
+    margin-top: 1.25rem;
+    font-weight: 500;
+  }
+
+  .organizer :global(.ledger > div > label:first-child) {
+    margin-top: 0;
+  }
+
+  .organizer :global(.ledger > div) {
+    margin-bottom: 1.5rem;
+  }
+
+  .organizer :global(.ledger > p),
+  .organizer :global(.ledger > .field > p),
   .organizer :global([role="alert"]) {
-    margin: 0.25rem 0 0;
+    margin: 0.375rem 0 0;
     color: var(--error);
+    font-size: 0.875rem;
+  }
+
+  .organizer :global(small) {
+    display: block;
+    margin-top: 0.375rem;
+    color: var(--text-muted);
     font-size: 0.875rem;
   }
 
@@ -164,28 +222,15 @@
     font-family: var(--font-mono);
   }
 
-  /* Destructive actions: separated and outlined in red. */
-  .organizer :global(.danger-zone) {
-    margin-top: 3rem;
-    padding: 1.5rem 2rem 2rem;
-    border: 1px solid var(--error);
-    border-radius: var(--radius-lg);
-  }
-
-  .organizer :global(.danger-zone h2) {
-    margin: 0 0 0.5rem;
-    font-size: 1.25rem;
-  }
-
-  .organizer :global(.danger-zone p) {
-    margin: 0 0 1rem;
+  /* Links that lead back up a level sit above the title. */
+  .organizer :global(.back) {
     color: var(--text-muted);
+    text-decoration: none;
   }
 
-  .organizer :global(button.danger) {
-    border: 1px solid var(--error);
-    background: transparent;
-    color: var(--error);
+  .organizer :global(.back:hover) {
+    color: var(--text);
+    text-decoration: underline;
   }
 
   /* Toast: short message pinned to the top of the screen. */
@@ -197,12 +242,13 @@
     transform: translateX(-50%);
     margin: 0;
     padding: 0.75rem 1.5rem;
-    border-radius: 999px;
-    background: var(--text);
+    border-radius: var(--radius);
+    background: var(--text) var(--brand-gradient) bottom left / 100% 2px no-repeat;
     color: var(--bg);
     font-size: 1rem;
-    font-weight: 600;
+    font-weight: 500;
     box-shadow: var(--shadow);
+    animation: toast-in 0.4s var(--ease);
   }
 
   .organizer :global(.toast.error) {
@@ -210,19 +256,40 @@
     color: var(--on-error);
   }
 
+  @keyframes -global-toast-in {
+    from {
+      opacity: 0;
+      transform: translate(-50%, -1rem);
+    }
+  }
+
   /* Centered pop-up with a dimmed background. */
+  .organizer :global(dialog) {
+    border: 0;
+    border-radius: var(--radius);
+    background: var(--bg);
+    color: var(--text);
+    box-shadow: var(--shadow);
+  }
+
+  .organizer :global(dialog[open]) {
+    animation: dialog-in 0.3s var(--ease);
+  }
+
+  .organizer :global(dialog::backdrop) {
+    background: var(--backdrop);
+  }
+
+  @keyframes -global-dialog-in {
+    from {
+      opacity: 0;
+      transform: translateY(0.75rem);
+    }
+  }
+
   .organizer :global(dialog.modal) {
     max-width: 28rem;
     padding: 2rem;
-    border: none;
-    border-radius: var(--radius-lg);
-    background: var(--bg);
-    color: var(--text);
-    font-family: var(--font-body);
-  }
-
-  .organizer :global(dialog.modal::backdrop) {
-    background: var(--backdrop);
   }
 
   .organizer :global(dialog.modal h2) {
@@ -241,15 +308,25 @@
     gap: 0.75rem;
   }
 
-  /* Phones: one column, smaller dog. */
-  @media (max-width: 40rem) {
-    .organizer :global(fieldset),
-    .organizer :global(fieldset.three) {
-      grid-template-columns: minmax(0, 1fr);
+  @media (max-width: 52rem) {
+    .organizer :global(.ledger) {
+      padding: 1.5rem 0 2rem;
     }
 
-    .mascot {
-      height: 3rem;
+    .organizer :global(.ledger > legend),
+    .organizer :global(.ledger > h2) {
+      position: static;
+      float: left;
+      grid-column: 1 / -1;
+      width: auto;
+      margin-bottom: 1rem;
+    }
+  }
+
+  @media (max-width: 40rem) {
+    .organizer :global(.ledger),
+    .organizer :global(.ledger.three) {
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 </style>

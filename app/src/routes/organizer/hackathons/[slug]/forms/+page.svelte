@@ -84,7 +84,7 @@
 </script>
 
 <div class="heading">
-  <h1>Forms</h1>
+  <h1>Other forms</h1>
   {#if data.list.can_edit && !creating}
     <button type="button" onclick={() => (creating = true)}>New form</button>
   {/if}
@@ -140,7 +140,7 @@
           <a class="action" href={`${base}/applications/?form=${form.slug}`}>
             Responses<span class="visually-hidden"> to {form.title}</span>
           </a>
-          <button type="button" class="danger" disabled={working} onclick={() => void remove(form)}>
+          <button type="button" class="quiet danger" disabled={working} onclick={() => void remove(form)}>
             Delete<span class="visually-hidden"> {form.title}</span>
           </button>
         </div>
@@ -158,6 +158,11 @@
     gap: 0.75rem;
   }
 
+  li .buttons {
+    gap: 0 1.25rem;
+    margin-top: -0.375rem;
+  }
+
   .heading {
     justify-content: space-between;
   }
@@ -171,34 +176,51 @@
   }
 
   ul {
-    display: grid;
-    gap: 1.5rem;
-    margin: 1.5rem 0 0;
+    margin: 2rem 0 0;
     padding: 0;
+    border-bottom: 1px solid var(--border);
     list-style: none;
   }
 
+  /* The gradient line draws across a form's top edge on hover and keyboard focus. */
   li {
-    padding: 1.5rem 2rem 2rem;
-    border-radius: var(--radius-lg);
-    background: var(--card);
+    display: grid;
+    grid-template-columns: minmax(10rem, 1fr) minmax(0, 2fr) auto;
+    gap: 1rem 2rem;
+    align-items: start;
+    padding: 1.75rem 0;
+    border-top: 1px solid var(--border);
+    background: var(--brand-gradient) top left / 0 2px no-repeat;
+    transition: background-size 0.5s var(--ease);
+  }
+
+  li:hover,
+  li:focus-within {
+    background-size: 100% 2px;
   }
 
   h2 {
-    margin: 0 0 1rem;
-    font-size: 1.25rem;
+    margin: 0;
+    font-size: 1.5rem;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 52rem) {
+    li {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 
   dl {
     display: grid;
     grid-template-columns: max-content 1fr;
     gap: 0.5rem 1.5rem;
-    margin: 0 0 1rem;
+    margin: 0;
   }
 
   dt {
     color: var(--text-muted);
-    font-weight: 600;
   }
 
   dd {
@@ -214,9 +236,9 @@
   .action {
     display: inline-flex;
     align-items: center;
-    min-height: 2.75rem;
-    color: var(--accent);
-    font-weight: 600;
+    min-height: 2.5rem;
+    color: var(--text);
+    font-weight: 500;
   }
 
   .visually-hidden {

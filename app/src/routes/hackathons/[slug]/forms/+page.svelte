@@ -9,13 +9,14 @@
     isOpen,
     listForms,
     otherForm,
-    statusPill,
+    statusLabel,
     type FillableForm,
     type FormKind,
     type ListedForm,
   } from "$lib/applications/forms";
   import { fetchApplication, fetchHackathon, OFFLINE } from "$lib/applications/requests";
   import { loadSession, loginUrl } from "$lib/auth";
+  import Hero from "$lib/components/art/Hero.svelte";
 
   type Schemas = components["schemas"];
 
@@ -94,7 +95,7 @@
   }
 
   function progress({ response, kind, rules }: Entry) {
-    if (response) return statusPill(response, kind);
+    if (response) return statusLabel(response, kind);
     return { label: isOpen(rules, now) ? "Not started" : "Closed", kind: "neutral" };
   }
 
@@ -116,92 +117,135 @@
 </svelte:head>
 
 <ApplicantPage hackathonName={settings?.name}>
-  <div class="sheet">
+  <Hero>
     <h1>Your forms</h1>
     {#if loading}
       <p role="status">Loading your forms...</p>
     {:else if problem}
       <p role="alert">{problem}</p>
     {:else if signedOut}
-      <p>You're signed out. <a href={loginUrl()} rel="external">Sign in</a> to see your forms.</p>
+      <p>You're signed out. Sign in to see your forms.</p>
+      <a class="button" href={loginUrl()} rel="external">Sign in</a>
     {:else if entries.length === 0}
       <p>There are no forms for you to fill in right now.</p>
-    {:else}
-      <ul>
-        {#each entries as entry (entry.href)}
-          {@const pill = progress(entry)}
-          {@const label = action(entry)}
-          {@const closes = deadline(entry)}
-          <li>
-            <div class="entry-head">
-              <h2>{entry.title}</h2>
-              <span class="pill {pill.kind}">{pill.label}</span>
-            </div>
-            {#if entry.description}<p>{entry.description}</p>{/if}
-            {#if closes}<p class="muted">{closes}</p>{/if}
-            {#if label}
-              <a href={entry.href}>{label}<span class="visually-hidden"> {entry.title}</span></a>
-            {/if}
-          </li>
-        {/each}
-      </ul>
+    {:else if settings}
+      <p>Everything {settings.name} needs from you.</p>
     {/if}
-  </div>
+  </Hero>
+
+  {#if entries.length > 0}
+    <ul>
+      {#each entries as entry (entry.href)}
+        {@const progressLabel = progress(entry)}
+        {@const label = action(entry)}
+        {@const closes = deadline(entry)}
+        <li class:open={label}>
+          <div>
+            <h2>
+              {#if label}<a href={entry.href}>{entry.title}</a>{:else}{entry.title}{/if}
+            </h2>
+            {#if entry.description}<p>{entry.description}</p>{/if}
+          </div>
+          <div class="standing">
+            <span class="status-label {progressLabel.kind}">{progressLabel.label}</span>
+            {#if closes}<p>{closes}</p>{/if}
+          </div>
+          <span class="action" aria-hidden="true">{label ?? ""}</span>
+        </li>
+      {/each}
+    </ul>
+  {/if}
 </ApplicantPage>
 
 <style>
   ul {
-    margin: 1.5rem 0 0;
+    margin: 0;
     padding: 0;
     list-style: none;
   }
 
+  /* The whole row opens the form. The gradient line draws along its lower edge on hover and focus. */
   li {
-    padding: 1.25rem 0;
-    border-top: 1px solid var(--border);
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 13rem 5rem;
+    gap: 0.75rem 2rem;
+    align-items: baseline;
+    padding: 1.75rem 0;
+    border-bottom: 1px solid var(--border);
   }
 
-  li:last-child {
-    padding-bottom: 0;
+  li::after {
+    position: absolute;
+    inset: auto 0 -1px;
+    height: 2px;
+    background: var(--brand-gradient);
+    content: "";
+    transform: scaleX(0);
+    transform-origin: left;
+    transition: transform 0.5s var(--ease);
   }
 
-  .entry-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem 1rem;
+  .open:hover::after,
+  .open:focus-within::after {
+    transform: scaleX(1);
   }
 
   h2 {
     margin: 0;
-    font-size: 1.125rem;
+    font-size: 1.625rem;
+    overflow-wrap: anywhere;
+  }
+
+  h2 a {
+    color: var(--text);
+    text-decoration: none;
+  }
+
+  h2 a::before {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    content: "";
+  }
+
+  h2 a:focus-visible {
+    outline: none;
+  }
+
+  h2 a:focus-visible::before {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
   }
 
   li p {
-    margin: 0.5rem 0 0;
+    margin: 0.375rem 0 0;
+    color: var(--text-muted);
     white-space: pre-line;
   }
 
-  li a {
-    display: inline-flex;
-    align-items: center;
-    min-height: 2.75rem;
-    color: var(--accent);
-    font-weight: 600;
-  }
-
-  .muted {
-    color: var(--text-muted);
+  .standing p {
     font-size: 0.875rem;
   }
 
-  .visually-hidden {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
+  .action {
+    color: var(--accent);
+    font-weight: 500;
+    text-align: right;
+    transition: transform 0.4s var(--ease);
+  }
+
+  .open:hover .action {
+    transform: translateX(-0.375rem);
+  }
+
+  @media (max-width: 48rem) {
+    li {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    li > :first-child {
+      grid-column: 1 / -1;
+    }
   }
 </style>

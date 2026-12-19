@@ -86,10 +86,15 @@
     display: flex;
     align-items: stretch;
     min-width: 0;
-    margin-top: .25rem;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--surface);
+    margin-top: .125rem;
+    background:
+      var(--focus-gradient) bottom left / 0 2px no-repeat,
+      linear-gradient(var(--border-strong), var(--border-strong)) bottom left / 100% 1px no-repeat;
+    transition: background-size .35s var(--ease);
+  }
+
+  .phone:focus-within {
+    background-size: 100% 2px, 100% 1px;
   }
 
   .country {
@@ -97,9 +102,9 @@
     display: flex;
     align-items: center;
     gap: .35rem;
-    padding-inline: .75rem;
+    padding-inline-end: .75rem;
+    margin-inline-end: .75rem;
     border-inline-end: 1px solid var(--border);
-    border-radius: var(--radius) 0 0 var(--radius);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
@@ -118,16 +123,11 @@
     flex: 1;
     min-width: 0;
     margin: 0;
-    border: 0;
-    background: transparent;
+    background: none;
   }
 
   .country:has(select:focus-visible) {
     outline: 2px solid var(--focus);
-    outline-offset: -2px;
-  }
-
-  .phone input:focus-visible {
     outline-offset: -2px;
   }
 </style>

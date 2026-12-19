@@ -16,7 +16,24 @@ The packaged Rust server serves the built frontend using `STATIC_DIR`, which the
 
 ## Theming
 
-Colors, fonts, corner radii, and shadows are CSS variables defined in `src/lib/themes/index.ts`. The root layout applies them to every page and styles shared controls such as inputs, buttons, focus outlines, and status pills (`class="pill success"`, `warning`, or `neutral`). Use the variables, such as `var(--accent)` or `var(--text-muted)`, in component styles instead of color values, and add a variable to the theme when no existing one fits. `src/lib/applications/ApplicantPage.svelte` frames applicant-facing pages, so the organizer preview matches the apply page. Inside it, put content in white cards with `class="sheet"`; form sections placed directly in it each get their own card. `ApplicationSteps.svelte` shows an editable form one section at a time with a section list, **Back** and **Next**, and a review step that submits; pass `wide` to the frame to fit its sidebar.
+Colors, fonts, corner radii, and shadows are CSS variables defined in `src/lib/themes/index.ts`. Use the variables, such as `var(--accent)` or `var(--text-muted)`, in component styles instead of color values, and add a variable to the theme when no existing one fits.
+
+The style follows [scottylabs.org](https://scottylabs.org): black text on white, with thin lines instead of filled boxes. Keep the brand gradient for things that move or mark a place, such as the current tab, a focused input, or progress through a form.
+
+The root layout applies the theme to every page and styles the shared controls:
+
+- `button` is the main action. Add `class="secondary"` for an outlined button, `class="quiet"` for a minor action that reads as text, and `class="danger"` for a destructive one. `class="button"` makes a link look like the main button.
+- Inputs are a line that the gradient fills on focus. Read-only inputs have a paler line and invalid ones (`aria-invalid="true"`) a red line.
+- `class="status-label"` shows a status as a dot and words. Add `success`, `warning`, `rejected`, or `neutral` to set its color.
+
+Page building blocks:
+
+- `src/lib/applications/ApplicantPage.svelte` frames applicant-facing pages, so the organizer preview matches the apply page. Put content in blocks with `class="sheet"`. Form sections placed directly in the frame are separated by lines.
+- `src/lib/applications/ApplicationSteps.svelte` shows an editable form one section at a time with a section list, **Back** and **Next**, and a review step that submits. The dog walks along the line at the top as the applicant moves through the form. Pass `wide` to the frame to fit its sidebar.
+- `src/lib/components/art/Hero.svelte` opens a page with a large title. Set `art={false}` to leave out the dog, as rejected and withdrawn applications do.
+- On organizer pages, `class="ledger"` on a `fieldset` or `section` puts its name on the left and its contents on the right. Add `three` for three columns.
+
+Pages cross-fade with the browser's view transitions, and browsers without them switch directly. The root layout turns off CSS animations and transitions for people who ask their device for reduced motion. Animation that runs in JavaScript must check `prefersReducedMotion` from `svelte/motion` itself, as `src/lib/components/art/Bark.svelte` does.
 
 ## API integration
 

@@ -285,15 +285,13 @@
     display: grid;
     grid-template-columns: max-content 1fr;
     gap: 0.5rem 1.5rem;
-    margin: 0 0 2rem;
-    padding: 1.5rem 2rem;
-    border-radius: var(--radius-lg);
-    background: var(--card);
+    margin: 0 0 2.5rem;
+    padding: 1.25rem 0;
+    border-block: 1px solid var(--border);
   }
 
   dt {
     color: var(--text-muted);
-    font-weight: 600;
   }
 
   dd {

@@ -158,9 +158,8 @@
     display: flex;
     align-items: center;
     gap: .4rem;
-    padding: .15rem .5rem;
-    border: 1px solid var(--border);
-    border-radius: 1rem;
+    padding: .15rem 0 .15rem .625rem;
+    border-left: 2px solid var(--accent);
   }
   .location-field {
     flex: 1;
@@ -173,7 +172,7 @@
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    box-shadow: 0 0.25rem 0.75rem rgb(0 0 0 / 12%);
+    box-shadow: var(--shadow);
   }
   .suggestions button {
     display: block;
@@ -185,9 +184,10 @@
     text-align: left;
     overflow-wrap: anywhere;
   }
-  .suggestions button:hover,
+  .suggestions button:hover:not(:disabled),
   .suggestions button[aria-selected="true"] {
     background: var(--card);
+    color: var(--accent);
   }
   p {
     color: var(--error);

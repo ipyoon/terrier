@@ -158,7 +158,7 @@
   h2 {
     margin: 0 0 0.25rem;
     font-size: 1.5rem;
-    font-weight: 500;
+    font-weight: 700;
   }
 
   .description {
@@ -168,9 +168,8 @@
   .inline-text {
     grid-column: 1 / -1;
     margin: .25rem 0;
-    padding: .75rem 1rem;
-    border-radius: var(--radius);
-    background: var(--accent-soft);
+    padding: .125rem 0 .125rem 1.25rem;
+    border-left: 2px solid var(--accent);
     color: var(--text);
     line-height: 1.55;
     white-space: pre-wrap;
@@ -194,12 +193,13 @@
     display: grid;
     grid-auto-columns: minmax(0, 1fr);
     grid-auto-flow: column;
-    gap: 1rem;
+    gap: 2rem;
   }
 
   @media (max-width: 40rem) {
     .row {
       grid-auto-flow: row;
+      gap: 0;
     }
   }
 </style>
