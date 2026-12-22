@@ -23,10 +23,11 @@ void test("travel outcomes add decision text to acceptance email previews", () =
     );
   }
   assert.equal(
-    travelEmailMessage({ ...partial, status: "pending" }),
+    travelEmailMessage({ ...partial, status: "pending" }, true),
     "You will not receive a travel reimbursement.",
   );
-  assert.equal(travelEmailMessage(null, true), "You will not receive a travel reimbursement.");
+  assert.equal(travelEmailMessage({ ...partial, status: "pending" }, false), null);
+  assert.equal(travelEmailMessage(null, true), null);
   assert.equal(travelEmailMessage({ ...partial, status: "withdrawn" }, true), null);
   assert.equal(travelEmailMessage(null), null);
 });

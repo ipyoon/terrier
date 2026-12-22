@@ -13,9 +13,8 @@ export function travelDraft(request: Request | null) {
   };
 }
 
-export function travelEmailMessage(request: Request | null, requested = false) {
-  const noTravelFunding = "You will not receive a travel reimbursement.";
-  if (request === null) return requested ? noTravelFunding : null;
+export function travelEmailMessage(request: Request | null, recordedRequestsOnly = false) {
+  if (request === null) return null;
   switch (request.status) {
     case "partial":
       return request.partial_message?.trim() ?? null;
@@ -25,7 +24,7 @@ export function travelEmailMessage(request: Request | null, requested = false) {
         ? `Your travel reimbursement request was approved for ${request.approved_amount} ${request.currency}.`
         : "Your travel reimbursement request was approved.";
     case "pending":
-      return noTravelFunding;
+      return recordedRequestsOnly ? "You will not receive a travel reimbursement." : null;
     case "denied":
     case "rejected":
       return "Your travel reimbursement request was denied.";

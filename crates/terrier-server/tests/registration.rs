@@ -2548,12 +2548,20 @@ async fn travel_offer_reaches_only_the_released_acceptance() -> anyhow::Result<(
 
 #[tokio::test]
 async fn acceptance_email_includes_travel_decisions() -> anyhow::Result<()> {
+    for recorded_only in [false, true] {
+        check_travel_decision_emails(recorded_only).await?;
+    }
+    Ok(())
+}
+
+async fn check_travel_decision_emails(recorded_only: bool) -> anyhow::Result<()> {
     let app = TestApp::new().await?;
     let manager = app.login("manager").await?;
     let id = hackathon(&app, "trip", "1 day").await?;
     organizer(&app, id, manager.user_id, "'application_management'").await?;
+    let question = if recorded_only { "" } else { "need_travel" };
     fixture(&app, Scope::HackathonExclusive(id), format!(r#"
-        UPDATE hackathon SET reimbursement_categories='{{"travel":{{"enabled":true,"request_question":"need_travel"}}}}',
+        UPDATE hackathon SET reimbursement_categories='{{"travel":{{"enabled":true,"request_question":"{question}"}}}}',
             application_schema='{{"sections":[{{"title":"Application","rows":[[{{"id":"need_travel","label":"Request travel reimbursement","type":"checkbox","required":false}}]]}}]}}'
         WHERE id='{id}'"#)).await?;
     let settings = "/api/hackathons/trip/decision-email";
@@ -2566,9 +2574,10 @@ async fn acceptance_email_includes_travel_decisions() -> anyhow::Result<()> {
 
     let mut applicants = Vec::new();
     for (subject, requested, recorded, decision, denied) in [
-        ("checkbox", true, false, "accepted", true),
+        ("checkbox", true, false, "accepted", !recorded_only),
         ("funded", true, true, "accepted", false),
         ("recorded", false, true, "accepted", true),
+        ("explicit-denial", true, true, "accepted", true),
         ("no-travel", false, false, "accepted", false),
         ("waitlisted", true, false, "waitlisted", false),
     ] {
@@ -2584,9 +2593,14 @@ async fn acceptance_email_includes_travel_decisions() -> anyhow::Result<()> {
         assert_eq!(status, StatusCode::OK, "{row}");
         if recorded {
             let application_id = row["id"].as_str().unwrap();
+            let travel_status = if subject == "explicit-denial" {
+                "denied"
+            } else {
+                "pending"
+            };
             fixture(&app, Scope::HackathonExclusive(id), format!(
                 "INSERT INTO reimbursement_application(id, application_id, hackathon_id, category_key, status, data)
-                 VALUES(gen_random_uuid(),'{application_id}','{id}','travel','pending','{{}}')"
+                 VALUES(gen_random_uuid(),'{application_id}','{id}','travel','{travel_status}','{{}}')"
             )).await?;
         }
         if subject == "funded" {
@@ -2633,7 +2647,11 @@ async fn acceptance_email_includes_travel_decisions() -> anyhow::Result<()> {
         assert_eq!(scalar(&app, &format!(
             "SELECT count(*) AS value FROM decision_email_outbox WHERE recipient='{subject}@example.com'
              AND message LIKE '%You will not receive a travel reimbursement.%'"
-        )).await?, i64::from(denied));
+        )).await?, i64::from(recorded_only && subject == "recorded"));
+        assert_eq!(scalar(&app, &format!(
+            "SELECT count(*) AS value FROM decision_email_outbox WHERE recipient='{subject}@example.com'
+             AND message LIKE '%Your travel reimbursement request was denied.%'"
+        )).await?, i64::from(subject == "explicit-denial"));
         if denied {
             let travel_path = format!("{path}/travel-reimbursement");
             let (status, revised) = put(

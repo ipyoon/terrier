@@ -74,7 +74,7 @@
   let questionsError = $state<string | null>(null);
   let allowTravelRequests = $state(false);
   let confirmationDeadline = $state<string | null>(null);
-  let travelRequestQuestion = $state<string | null>(null);
+  let recordedTravelRequestsOnly = $state(false);
   let confirmationWindowDays = $state<number | null>(null);
   let timeZone = $state("America/New_York");
   let chosen = $state<string[]>([]);
@@ -94,7 +94,7 @@
     allowTravelRequests = false;
     confirmationDeadline = null;
     confirmationWindowDays = null;
-    travelRequestQuestion = null;
+    recordedTravelRequestsOnly = false;
     timeZone = "America/New_York";
     view = emptyView();
     viewSaving = false;
@@ -111,9 +111,7 @@
         }
 
         eventName = data.settings.name;
-        travelRequestQuestion = data.settings.allow_travel_requests
-          ? (data.settings.travel_request_question ?? "travel_reimbursement") || null
-          : null;
+        recordedTravelRequestsOnly = data.settings.travel_request_question === "";
         allowTravelRequests = data.settings.allow_travel_requests ?? false;
         confirmationDeadline = data.settings.confirmation_deadline ?? null;
         confirmationWindowDays = data.settings.confirmation_window_days ?? null;
@@ -452,7 +450,7 @@
       name={eventName}
       {confirmationDeadline}
       {confirmationWindowDays}
-      {travelRequestQuestion}
+      {recordedTravelRequestsOnly}
       {timeZone}
       applications={applications ?? []}
     />

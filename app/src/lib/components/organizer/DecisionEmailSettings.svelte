@@ -8,14 +8,14 @@
   type Application = components["schemas"]["Application"];
   type Outcome = "accepted" | "waitlisted" | "rejected";
 
-  let { slug, name, confirmationDeadline, confirmationWindowDays, timeZone, applications, travelRequestQuestion }: {
+  let { slug, name, confirmationDeadline, confirmationWindowDays, timeZone, applications, recordedTravelRequestsOnly }: {
     slug: string;
     name: string;
     confirmationDeadline: string | null;
     confirmationWindowDays: number | null;
     timeZone: string;
     applications: Application[];
-    travelRequestQuestion: string | null;
+    recordedTravelRequestsOnly: boolean;
   } = $props();
   let configuration = $state<Configuration>();
   let outcome = $state<Outcome>("accepted");
@@ -31,7 +31,7 @@
   const acceptedApplicants = $derived(applications.filter((application) => application.status === "accepted"));
   let previewApplicantId = $derived(acceptedApplicants[0]?.user_id);
   const previewApplicant = $derived(acceptedApplicants.find(({ user_id }) => user_id === previewApplicantId));
-  let funding = $derived(configuration && outcome === "accepted" && previewApplicant ? loadFunding(previewApplicant) : null);
+  let funding = $derived(configuration && outcome === "accepted" && previewApplicant ? loadFunding(previewApplicant.user_id) : null);
   let now = $state(Date.now());
   const fixedDeadline = $derived(confirmationDeadline ? Date.parse(confirmationDeadline) : null);
   const deadlineExpired = $derived(fixedDeadline !== null && fixedDeadline <= now);
@@ -76,12 +76,12 @@
     return () => window.clearInterval(timer);
   });
 
-  async function loadFunding(application: Application) {
+  async function loadFunding(user_id: string) {
     const { data, error } = await api.GET("/api/hackathons/{slug}/applications/{user_id}/travel-reimbursement", {
-      params: { path: { slug, user_id: application.user_id } },
+      params: { path: { slug, user_id } },
     });
     if (data === undefined) throw new Error(error?.message ?? "Couldn't load travel funding.");
-    return travelEmailMessage(data, travelRequestQuestion !== null && application.data[travelRequestQuestion] === true);
+    return travelEmailMessage(data, recordedTravelRequestsOnly);
   }
 
   function edited() {
@@ -211,7 +211,7 @@
               {@render email(template.subject, template.message, offer)}
             {:catch}
               <p role="alert">Couldn't load travel funding for this preview.</p>
-              <button type="button" class="secondary" onclick={() => funding = loadFunding(previewApplicant!)}>Retry</button>
+              <button type="button" class="secondary" onclick={() => funding = loadFunding(previewApplicantId!)}>Retry</button>
             {/await}
           {:else}
             {@render email(template.subject, template.message, null)}

@@ -180,6 +180,7 @@ pub(crate) async fn travel_release_message(
 ) -> Result<Option<String>, ApiError> {
     const NO_TRAVEL_FUNDING: &str = "You will not receive a travel reimbursement.";
 
+    let question = travel_request_question(&event.reimbursement_categories);
     if let Some(existing) = travel(application.id).lock_exclusive().one(db).await? {
         if existing.status != Status::Pending {
             return Ok(match existing.status {
@@ -202,9 +203,8 @@ pub(crate) async fn travel_release_message(
             "No travel funding was approved before acceptance.".into(),
         ));
         change.update(db).await?;
-        return Ok(Some(NO_TRAVEL_FUNDING.into()));
+        return Ok(question.is_empty().then(|| NO_TRAVEL_FUNDING.into()));
     }
-    let question = travel_request_question(&event.reimbursement_categories);
     if !travel_requests_allowed(&event.reimbursement_categories)
         || question.is_empty()
         || application.data.get(question) != Some(&serde_json::Value::Bool(true))
@@ -226,7 +226,7 @@ pub(crate) async fn travel_release_message(
     }
     .insert(db)
     .await?;
-    Ok(Some(NO_TRAVEL_FUNDING.into()))
+    Ok(None)
 }
 
 #[utoipa::path(get, path = "/api/hackathons/{slug}/applications/{user_id}/travel-reimbursement", tag = "applications",
