@@ -26,7 +26,7 @@ use crate::{
         sea_orm_active_enums::{ApplicationStatus, ReimbursementStatus as Status},
     },
     error::{ApiError, ErrorResponse},
-    hackathons::{travel_request_question, travel_requests_allowed},
+    hackathons::{travel_request_rule, travel_requests_allowed},
     state::AppState,
 };
 
@@ -180,7 +180,7 @@ pub(crate) async fn travel_release_message(
 ) -> Result<Option<String>, ApiError> {
     const NO_TRAVEL_FUNDING: &str = "You will not receive a travel reimbursement.";
 
-    let question = travel_request_question(&event.reimbursement_categories);
+    let rule = travel_request_rule(&event.reimbursement_categories, &event.application_schema);
     if let Some(existing) = travel(application.id).lock_exclusive().one(db).await? {
         if existing.status != Status::Pending {
             return Ok(match existing.status {
@@ -203,12 +203,24 @@ pub(crate) async fn travel_release_message(
             "No travel funding was approved before acceptance.".into(),
         ));
         change.update(db).await?;
-        return Ok(question.is_empty().then(|| NO_TRAVEL_FUNDING.into()));
+        return Ok(rule.is_none().then(|| NO_TRAVEL_FUNDING.into()));
     }
-    if !travel_requests_allowed(&event.reimbursement_categories)
-        || question.is_empty()
-        || application.data.get(question) != Some(&serde_json::Value::Bool(true))
-    {
+    let Some((question, options)) = rule else {
+        return Ok(None);
+    };
+    let requested = application.data.get(question).is_some_and(|answer| {
+        if options.is_empty() {
+            return answer.as_bool() == Some(true);
+        }
+        answer.as_str().is_some_and(|id| options.contains(&id))
+            || answer.as_array().is_some_and(|answers| {
+                answers
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .any(|id| options.contains(&id))
+            })
+    });
+    if !travel_requests_allowed(&event.reimbursement_categories) || !requested {
         return Ok(None);
     }
     request::ActiveModel {

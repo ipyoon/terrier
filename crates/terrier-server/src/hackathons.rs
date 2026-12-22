@@ -83,8 +83,10 @@ struct Settings {
     /// Allow managers to record new travel requests from submitted applications.
     /// Defaults to false on create. Omit on update to keep the existing setting.
     allow_travel_requests: Option<bool>,
-    /// Checkbox ID whose checked answer requests travel funding. An empty string disables detection from answers. Omit on update to retain the current question.
+    /// Question ID used to detect travel requests. An empty string uses recorded requests only. Omit on update to retain the current question.
     travel_request_question: Option<String>,
+    /// Choice option IDs that request travel funding. An empty list clears the options.
+    travel_request_options: Option<Vec<String>>,
     /// IANA time zone for the event. Omit to retain the current setting on update.
     /// Defaults to America/New_York on create.
     time_zone: Option<String>,
@@ -162,6 +164,15 @@ impl Settings {
                 "Choose a valid question ID.".into(),
             );
         }
+        if self.travel_request_options.as_ref().is_some_and(|options| {
+            let mut unique = std::collections::BTreeSet::new();
+            options.iter().any(|id| !is_key(id) || !unique.insert(id))
+        }) {
+            errors.insert(
+                "settings.travel_request_options".into(),
+                "Choose distinct travel request options.".into(),
+            );
+        }
         if self.confirmation_deadline.is_some() && self.confirmation_window_days.is_some() {
             errors.insert(
                 "settings.confirmation_deadline".into(),
@@ -203,6 +214,11 @@ impl Settings {
 
     /// Whether everything except the application form and its upload rules equals `current`.
     fn matches_except_form(&self, current: &hackathon::Model) -> bool {
+        let (travel_question, travel_options) = travel_request_rule(
+            &current.reimbursement_categories,
+            &current.application_schema,
+        )
+        .unwrap_or_default();
         self.name == current.name
             && self.description == current.description
             && self.location == current.location
@@ -231,7 +247,11 @@ impl Settings {
             && self
                 .travel_request_question
                 .as_deref()
-                .is_none_or(|id| id == travel_request_question(&current.reimbursement_categories))
+                .is_none_or(|id| id == travel_question)
+            && self
+                .travel_request_options
+                .as_ref()
+                .is_none_or(|options| options.iter().map(String::as_str).eq(travel_options))
     }
 
     fn apply(self, model: &mut hackathon::ActiveModel) -> Result<(), ApiError> {
@@ -254,7 +274,10 @@ impl Settings {
         if let Some(lock) = self.lock_application_edits_on_decision {
             model.lock_application_edits_on_decision = Set(lock);
         }
-        if self.allow_travel_requests.is_some() || self.travel_request_question.is_some() {
+        if self.allow_travel_requests.is_some()
+            || self.travel_request_question.is_some()
+            || self.travel_request_options.is_some()
+        {
             let mut categories = model
                 .reimbursement_categories
                 .take()
@@ -264,8 +287,17 @@ impl Settings {
                 .filter(|allow| *allow != travel_requests_allowed(&categories));
             let question = self
                 .travel_request_question
-                .filter(|id| id != travel_request_question(&categories));
-            if enabled.is_some() || question.is_some() {
+                .filter(|id| id != stored_travel_question(&categories));
+            let options = self
+                .travel_request_options
+                .or_else(|| question.as_ref().map(|_| Vec::new()));
+            let options = options.filter(|options| {
+                !options
+                    .iter()
+                    .map(String::as_str)
+                    .eq(stored_travel_options(&categories))
+            });
+            if enabled.is_some() || question.is_some() || options.is_some() {
                 let travel = categories
                     .as_object_mut()
                     .context("invalid reimbursement categories")
@@ -280,6 +312,9 @@ impl Settings {
                 }
                 if let Some(question) = question {
                     travel.insert("request_question".into(), json!(question));
+                }
+                if let Some(options) = options {
+                    travel.insert("request_options".into(), json!(options));
                 }
             }
             model.reimbursement_categories = Set(categories);
@@ -298,11 +333,54 @@ pub(crate) fn travel_requests_allowed(categories: &Value) -> bool {
     categories.pointer("/travel/enabled") == Some(&Value::Bool(true))
 }
 
-pub(crate) fn travel_request_question(categories: &Value) -> &str {
+fn stored_travel_question(categories: &Value) -> &str {
     categories
         .pointer("/travel/request_question")
         .and_then(Value::as_str)
         .unwrap_or("travel_reimbursement")
+}
+
+fn stored_travel_options(categories: &Value) -> impl Iterator<Item = &str> {
+    categories
+        .pointer("/travel/request_options")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
+pub(crate) fn travel_request_rule<'a>(
+    categories: &'a Value,
+    schema: &'a Value,
+) -> Option<(&'a str, Vec<&'a str>)> {
+    let question = stored_travel_question(categories);
+    if question.is_empty() {
+        return None;
+    }
+    let field = schema
+        .get("sections")?
+        .as_array()?
+        .iter()
+        .filter_map(|section| section.get("rows")?.as_array())
+        .flatten()
+        .filter_map(Value::as_array)
+        .flatten()
+        .find(|field| field.get("id").and_then(Value::as_str) == Some(question))?;
+    match field.get("type")?.as_str()? {
+        "checkbox" => Some((question, Vec::new())),
+        "single_choice" | "dropdown" | "multi_choice" => {
+            let choices = field.get("options")?.as_array()?;
+            let options = stored_travel_options(categories)
+                .filter(|id| {
+                    choices
+                        .iter()
+                        .any(|option| option.get("id").and_then(Value::as_str) == Some(id))
+                })
+                .collect::<Vec<_>>();
+            (!options.is_empty()).then_some((question, options))
+        }
+        _ => None,
+    }
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -332,6 +410,11 @@ impl TryFrom<hackathon::Model> for Hackathon {
     type Error = ApiError;
 
     fn try_from(model: hackathon::Model) -> Result<Self, ApiError> {
+        let (travel_question, travel_options) =
+            travel_request_rule(&model.reimbursement_categories, &model.application_schema)
+                .unwrap_or_default();
+        let travel_question = travel_question.to_owned();
+        let travel_options = travel_options.into_iter().map(str::to_owned).collect();
         Ok(Self {
             slug: model.slug,
             version: model.version,
@@ -356,9 +439,8 @@ impl TryFrom<hackathon::Model> for Hackathon {
                 allow_travel_requests: Some(travel_requests_allowed(
                     &model.reimbursement_categories,
                 )),
-                travel_request_question: Some(
-                    travel_request_question(&model.reimbursement_categories).into(),
-                ),
+                travel_request_question: Some(travel_question),
+                travel_request_options: Some(travel_options),
                 time_zone: Some(model.time_zone),
             },
         })

@@ -2548,22 +2548,68 @@ async fn travel_offer_reaches_only_the_released_acceptance() -> anyhow::Result<(
 
 #[tokio::test]
 async fn acceptance_email_includes_travel_decisions() -> anyhow::Result<()> {
-    for recorded_only in [false, true] {
-        check_travel_decision_emails(recorded_only).await?;
+    for field_type in [
+        None,
+        Some("checkbox"),
+        Some("single_choice"),
+        Some("dropdown"),
+        Some("multi_choice"),
+    ] {
+        check_travel_decision_emails(field_type).await?;
     }
     Ok(())
 }
 
-async fn check_travel_decision_emails(recorded_only: bool) -> anyhow::Result<()> {
+async fn check_travel_decision_emails(field_type: Option<&str>) -> anyhow::Result<()> {
     let app = TestApp::new().await?;
     let manager = app.login("manager").await?;
     let id = hackathon(&app, "trip", "1 day").await?;
-    organizer(&app, id, manager.user_id, "'application_management'").await?;
-    let question = if recorded_only { "" } else { "need_travel" };
-    fixture(&app, Scope::HackathonExclusive(id), format!(r#"
-        UPDATE hackathon SET reimbursement_categories='{{"travel":{{"enabled":true,"request_question":"{question}"}}}}',
-            application_schema='{{"sections":[{{"title":"Application","rows":[[{{"id":"need_travel","label":"Request travel reimbursement","type":"checkbox","required":false}}]]}}]}}'
-        WHERE id='{id}'"#)).await?;
+    organizer(
+        &app,
+        id,
+        manager.user_id,
+        "'application_management','hackathon_admin'",
+    )
+    .await?;
+    let event = "/api/hackathons/trip";
+    let (_, mut hackathon) = get(&app, None, event).await?;
+    assert_eq!(hackathon["settings"]["travel_request_question"], "");
+    let recorded_only = field_type.is_none();
+    let field_type = field_type.unwrap_or("checkbox");
+    let mut question = json!({"id":"need_travel","label":"Request travel reimbursement","type":field_type,"required":false});
+    let choices = field_type != "checkbox";
+    if choices {
+        question["options"] = json!([
+            {"id":"yes","label":"Yes"},
+            {"id":"train","label":"Train fare"},
+            {"id":"no","label":"No"}
+        ]);
+    }
+    let selected_question = if recorded_only { "" } else { "need_travel" };
+    let options = if choices {
+        json!(["yes", "train"])
+    } else {
+        json!([])
+    };
+    hackathon["settings"]["application_schema"] =
+        json!({"sections":[{"title":"Application","rows":[[question]]}]});
+    hackathon["settings"]["allow_travel_requests"] = json!(true);
+    hackathon["settings"]["travel_request_question"] = json!(selected_question);
+    hackathon["settings"]["travel_request_options"] = options.clone();
+    let (status, saved) = send(
+        &app,
+        Some(&manager),
+        Method::PATCH,
+        event,
+        Some(json!({"version":hackathon["version"], "settings":hackathon["settings"]})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(
+        saved["settings"]["travel_request_question"],
+        selected_question
+    );
+    assert_eq!(saved["settings"]["travel_request_options"], options);
     let settings = "/api/hackathons/trip/decision-email";
     let (_, mut config) = get(&app, Some(&manager), settings).await?;
     config["settings"]["enabled"] = json!(true);
@@ -2574,7 +2620,7 @@ async fn check_travel_decision_emails(recorded_only: bool) -> anyhow::Result<()>
 
     let mut applicants = Vec::new();
     for (subject, requested, recorded, decision, denied) in [
-        ("checkbox", true, false, "accepted", !recorded_only),
+        ("matched", true, false, "accepted", !recorded_only),
         ("funded", true, true, "accepted", false),
         ("recorded", false, true, "accepted", true),
         ("explicit-denial", true, true, "accepted", true),
@@ -2583,11 +2629,18 @@ async fn check_travel_decision_emails(recorded_only: bool) -> anyhow::Result<()>
     ] {
         let session = app.login(subject).await?;
         let path = format!("/api/hackathons/trip/applications/{}", session.user_id);
+        let choice = if requested { "train" } else { "no" };
+        let answer = match field_type {
+            "multi_choice" if requested => json!(["no", choice]),
+            "multi_choice" => json!([choice]),
+            "single_choice" | "dropdown" => json!(choice),
+            _ => json!(requested),
+        };
         let (status, row) = put(
             &app,
             &session,
             &path,
-            json!({"data":{"need_travel":requested},"submit":true}),
+            json!({"data":{"need_travel":answer},"submit":true}),
         )
         .await?;
         assert_eq!(status, StatusCode::OK, "{row}");
@@ -2675,6 +2728,42 @@ async fn check_travel_decision_emails(recorded_only: bool) -> anyhow::Result<()>
         "SELECT count(*) AS value FROM decision_email_outbox WHERE recipient='funded@example.com'
          AND message LIKE '%Your travel reimbursement request was approved for 75 USD.%'"
     ).await?, 1);
+    let approved_before = scalar(
+        &app,
+        "SELECT count(*) AS value FROM reimbursement_application WHERE status='approved'",
+    )
+    .await?;
+    let emails_before = scalar(&app, "SELECT count(*) AS value FROM decision_email_outbox").await?;
+    let (_, mut current) = get(&app, None, event).await?;
+    let switched_question = if recorded_only { "need_travel" } else { "" };
+    current["settings"]["travel_request_question"] = json!(switched_question);
+    current["settings"]["travel_request_options"] = json!([]);
+    let (status, switched) = send(
+        &app,
+        Some(&manager),
+        Method::PATCH,
+        event,
+        Some(json!({"version":current["version"], "settings":current["settings"]})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{switched}");
+    assert_eq!(
+        switched["settings"]["travel_request_question"],
+        switched_question
+    );
+    assert_eq!(switched["settings"]["travel_request_options"], json!([]));
+    assert_eq!(
+        scalar(
+            &app,
+            "SELECT count(*) AS value FROM reimbursement_application WHERE status='approved'"
+        )
+        .await?,
+        approved_before
+    );
+    assert_eq!(
+        scalar(&app, "SELECT count(*) AS value FROM decision_email_outbox").await?,
+        emails_before
+    );
     app.close().await
 }
 

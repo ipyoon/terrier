@@ -776,10 +776,9 @@ export interface components {
        *     Defaults to America/New_York on create.
        */
       time_zone?: string | null;
-      /**
-       * @description Checkbox ID whose checked answer requests travel funding. An empty string disables
-       *     detection from answers. Omit on update to retain the current question.
-       */
+      /** @description Choice option IDs that request travel funding. An empty list clears the options. */
+      travel_request_options?: string[] | null;
+      /** @description Question ID used to detect travel requests. An empty string uses recorded requests only. Omit on update to retain the current question. */
       travel_request_question?: string | null;
     };
     TravelDecision: {

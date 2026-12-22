@@ -32,11 +32,11 @@ On 201, save the returned slug and version. On 409, pick a different slug.
 
 ### Travel requests
 
-In **Settings**, under **Travel funding**, select **Allow managers to record new travel requests** and save the settings. Managers can then confirm requests when reviewing submitted applications.
+In **Settings**, under **Travel funding**, enable **Allow managers to record new travel requests**. Choose **Use recorded travel requests only** for requests managers confirm in application review. To detect requests from submitted answers, choose an existing checkbox or choice question under **Travel request question**. For a choice question, select one or more answers that request funding.
 
-Hackathon admins can set `settings.allow_travel_requests` to `true` to let managers [record new travel requests](applications.md#record-travel-funding) from submitted answers. Add a travel question to the application form so reviewers can verify each request. The setting does not add a question or create requests automatically.
+The API uses `settings.allow_travel_requests`, `settings.travel_request_question` and `settings.travel_request_options`. Send an empty question ID for recorded-only mode. For choice questions, send the selected option IDs. If the configured question or all configured options are removed from the form, Terrier uses recorded requests only.
 
-New hackathons default to `false`. Omit the setting when updating to keep its current value. Turning it off prevents new requests and preserves existing requests, decisions and other reimbursement categories.
+New hackathons default to travel requests disabled. Switching modes affects future decision releases and preserves existing requests, decisions and queued emails. Turning off travel requests prevents new requests and preserves existing reimbursement records.
 
 ### File fields
 

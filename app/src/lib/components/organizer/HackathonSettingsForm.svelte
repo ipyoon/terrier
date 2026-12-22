@@ -14,13 +14,18 @@
   } = $props();
 
   let slug = $state("");
+  const travelQuestions = $derived(formFields(initial.application_schema).filter(
+    (field) => field.type === "checkbox" || ((field.type === "single_choice" ||
+      field.type === "dropdown" || field.type === "multi_choice") && (field.options?.length ?? 0) > 0),
+  ));
 
   // Copy the starting values once; the edit page remounts this form via {#key} after saves/reloads.
   let form = $state(untrack(() => ({
     ...initial,
     time_zone: initial.time_zone ?? "America/New_York",
     allow_travel_requests: initial.allow_travel_requests ?? false,
-    travel_request_question: initial.travel_request_question ?? "travel_reimbursement",
+    travel_request_question: travelQuestions.find((field) => field.id === initial.travel_request_question)?.id ?? "",
+    travel_request_options: initial.travel_request_options ?? [],
     allow_application_edits: initial.allow_application_edits ?? true,
     lock_application_edits_on_decision: initial.lock_application_edits_on_decision ?? false,
     bug_report_url: initial.bug_report_url ?? "",
@@ -36,7 +41,7 @@
   let confirmationDate = $state(untrack(() => toLocalInput(initial.confirmation_deadline ?? "")));
   let confirmationDays = $state(untrack(() => initial.confirmation_window_days ?? 7));
 
-  const travelQuestions = $derived(formFields(initial.application_schema).filter((field) => field.type === "checkbox"));
+  const travelQuestion = $derived(travelQuestions.find((field) => field.id === form.travel_request_question));
 
   let errors = $state<Record<string, string>>({});
   let saving = $state(false);
@@ -89,6 +94,10 @@
     if (confirmation === "window" && (!Number.isInteger(confirmationDays) || confirmationDays < 1 || confirmationDays > 365))
       e.confirmation_window_days = "Use a whole number of days from 1 to 365.";
 
+    if (form.allow_travel_requests && travelQuestion && travelQuestion.type !== "checkbox"
+      && form.travel_request_options.length === 0) {
+      e.travel_request_options = "Select at least one option that requests funding.";
+    }
     return e;
   }
 
@@ -222,18 +231,27 @@
     </div>
     {#if form.allow_travel_requests}
       <div class="field wide">
-        <label for="travel_request_question">Travel request checkbox</label>
-        <select id="travel_request_question" bind:value={form.travel_request_question}>
+        <label for="travel_request_question">Travel request question</label>
+        <select id="travel_request_question" bind:value={form.travel_request_question} onchange={() => (form.travel_request_options = [])}>
           <option value="">Use recorded travel requests only</option>
-          {#if form.travel_request_question && !travelQuestions.some((field) => field.id === form.travel_request_question)}
-            <option value={form.travel_request_question}>{form.travel_request_question}</option>
-          {/if}
           {#each travelQuestions as field (field.id)}
             <option value={field.id}>{field.label}</option>
           {/each}
         </select>
         {#if errors.travel_request_question}<p role="alert">{errors.travel_request_question}</p>{/if}
       </div>
+      {#if travelQuestion && travelQuestion.type !== "checkbox"}
+        <fieldset class="field wide">
+          <legend>Options that request travel funding</legend>
+          {#each travelQuestion.options ?? [] as option (option.id)}
+            <label class="edit-setting">
+              <input type="checkbox" value={option.id} bind:group={form.travel_request_options} />
+              {option.label}
+            </label>
+          {/each}
+          {#if errors.travel_request_options}<p role="alert">{errors.travel_request_options}</p>{/if}
+        </fieldset>
+      {/if}
     {/if}
   </fieldset>
 

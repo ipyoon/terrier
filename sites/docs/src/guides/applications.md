@@ -248,6 +248,6 @@ Production uses the SMTP settings supplied by Governance. To capture messages on
 
 ### Automatic travel funding decisions
 
-When decision emails are enabled, releasing an acceptance denies any pending travel request without an approved or partial offer. The applicant's application page shows the denial. With **Use recorded travel requests only**, the acceptance email also tells applicants with an undecided recorded request that they will not receive travel reimbursement. With a form checkbox selected, the acceptance email omits that automatic message. Explicit denials appear in acceptance emails in both modes.
+When decision emails are enabled, releasing an acceptance denies any pending travel request without an approved or partial offer. The applicant's application page shows the denial. With **Use recorded travel requests only**, the acceptance email also tells applicants with an undecided recorded request that they will not receive travel reimbursement. With a form question selected, the acceptance email omits that automatic message. Explicit denials appear in acceptance emails in both modes.
 
-To recognize travel requests directly from submitted answers, add a checkbox to the application form. Enable travel requests in hackathon settings and select that field under **Travel request checkbox**. Existing request records are also recognized.
+To recognize travel requests directly from submitted answers, add a checkbox or choice question to the application form. Enable travel requests in hackathon settings and select that field under **Travel request question**. For a choice question, select the options that count as a request. Any selected matching option counts. Existing request records are also recognized.
