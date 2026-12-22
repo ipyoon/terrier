@@ -241,7 +241,7 @@
         {#if errors.travel_request_question}<p role="alert">{errors.travel_request_question}</p>{/if}
       </div>
       {#if travelQuestion && travelQuestion.type !== "checkbox"}
-        <fieldset class="field wide">
+        <fieldset class="field wide travel-options">
           <legend>Options that request travel funding</legend>
           {#each travelQuestion.options ?? [] as option (option.id)}
             <label class="edit-setting">
@@ -296,7 +296,7 @@
     color: var(--text-muted);
   }
 
-  .edit-setting {
+  .field .edit-setting {
     display: flex;
     align-items: center;
     gap: 0.625rem;
@@ -306,13 +306,30 @@
     cursor: pointer;
   }
 
-  .edit-setting input {
+  .field .edit-setting input {
     flex: 0 0 auto;
     width: 1rem;
     min-height: 0;
     height: 1rem;
     margin: 0;
     accent-color: var(--accent);
+  }
+
+  /* Undo the organizer layout's card styles for this nested group. */
+  .field.travel-options {
+    display: block;
+    margin: 1rem 0 0;
+    padding: 0;
+    border-radius: 0;
+    background: none;
+  }
+
+  .field.travel-options legend {
+    float: none;
+    margin: 0;
+    font-family: inherit;
+    font-size: inherit;
+    font-weight: 500;
   }
 
   select {
