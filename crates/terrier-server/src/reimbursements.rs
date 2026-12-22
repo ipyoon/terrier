@@ -6,7 +6,8 @@ use axum::{
     routing::get,
 };
 use sea_orm::{
-    ActiveEnum, ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QuerySelect, Set,
+    ActiveEnum, ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait,
+    QueryFilter, QuerySelect, Set,
     prelude::{DateTimeWithTimeZone, Decimal},
     sea_query::Expr,
 };
@@ -25,7 +26,7 @@ use crate::{
         sea_orm_active_enums::{ApplicationStatus, ReimbursementStatus as Status},
     },
     error::{ApiError, ErrorResponse},
-    hackathons::travel_requests_allowed,
+    hackathons::{travel_request_question, travel_requests_allowed},
     state::AppState,
 };
 
@@ -41,7 +42,7 @@ pub fn routes() -> Router<AppState> {
 }
 
 #[derive(Serialize, ToSchema)]
-struct TravelReimbursement {
+pub(crate) struct TravelReimbursement {
     status: String,
     version: i32,
     partial_message: Option<String>,
@@ -153,6 +154,81 @@ fn travel(application_id: Uuid) -> sea_orm::Select<request::Entity> {
         .filter(request::Column::CategoryKey.eq("travel"))
 }
 
+pub(crate) const TRAVEL_DENIAL: &str = "Your travel reimbursement request was denied.";
+
+pub(crate) async fn travel_outcome(
+    db: &impl ConnectionTrait,
+    application_id: Uuid,
+) -> Result<Option<TravelReimbursement>, ApiError> {
+    Ok(travel(application_id)
+        .filter(request::Column::Status.is_in([
+            Status::Approved,
+            Status::Partial,
+            Status::Paid,
+            Status::Denied,
+            Status::Rejected,
+        ]))
+        .one(db)
+        .await?
+        .map(Into::into))
+}
+
+pub(crate) async fn travel_release_message(
+    db: &DatabaseTransaction,
+    event: &hackathon::Model,
+    application: &application::Model,
+) -> Result<Option<String>, ApiError> {
+    const NO_TRAVEL_FUNDING: &str = "You will not receive a travel reimbursement.";
+
+    if let Some(existing) = travel(application.id).lock_exclusive().one(db).await? {
+        if existing.status != Status::Pending {
+            return Ok(match existing.status {
+                Status::Denied | Status::Rejected => Some(TRAVEL_DENIAL.into()),
+                Status::Approved | Status::Paid => {
+                    Some(match (existing.approved_amount, existing.currency) {
+                        (Some(amount), Some(currency)) => format!(
+                            "Your travel reimbursement request was approved for {amount} {currency}."
+                        ),
+                        _ => "Your travel reimbursement request was approved.".into(),
+                    })
+                }
+                _ => None,
+            });
+        }
+        let mut change = request::ActiveModel::from(existing);
+        change.status = Set(Status::Denied);
+        change.decided_at = Set(application.decision_released_at);
+        change.decision_reason = Set(Some(
+            "No travel funding was approved before acceptance.".into(),
+        ));
+        change.update(db).await?;
+        return Ok(Some(NO_TRAVEL_FUNDING.into()));
+    }
+    let question = travel_request_question(&event.reimbursement_categories);
+    if !travel_requests_allowed(&event.reimbursement_categories)
+        || question.is_empty()
+        || application.data.get(question) != Some(&serde_json::Value::Bool(true))
+    {
+        return Ok(None);
+    }
+    request::ActiveModel {
+        id: Set(Uuid::new_v4()),
+        application_id: Set(application.id),
+        hackathon_id: Set(event.id),
+        category_key: Set("travel".into()),
+        status: Set(Status::Denied),
+        data: Set(json!({})),
+        decided_at: Set(application.decision_released_at),
+        decision_reason: Set(Some(
+            "No travel funding was approved before acceptance.".into(),
+        )),
+        ..Default::default()
+    }
+    .insert(db)
+    .await?;
+    Ok(Some(NO_TRAVEL_FUNDING.into()))
+}
+
 #[utoipa::path(get, path = "/api/hackathons/{slug}/applications/{user_id}/travel-reimbursement", tag = "applications",
     params(("slug" = String, Path), ("user_id" = String, Path)),
     responses((status = 200, body = Option<TravelReimbursement>),
@@ -219,10 +295,7 @@ async fn save_travel(
             .await?
             .ok_or(ApiError::NotFound)?;
         let mut row = if let Some(existing) = current {
-            if matches!(
-                existing.status,
-                Status::Paid | Status::Rejected | Status::Withdrawn | Status::Denied
-            ) {
+            if matches!(existing.status, Status::Paid | Status::Withdrawn) {
                 return Err(ApiError::Conflict("This travel request is closed.".into()));
             }
             request::ActiveModel::from(existing)
@@ -250,6 +323,7 @@ async fn save_travel(
         input.apply(&mut row)?;
         row.decided_by = Set(Some(decider.decider_id));
         row.decided_at = Set(Some(now));
+        row.decision_reason = Set(None);
         if input.version.is_some() {
             row.update(db).await.map_err(ApiError::from)
         } else {

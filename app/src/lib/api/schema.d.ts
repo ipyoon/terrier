@@ -262,7 +262,7 @@ export interface paths {
     delete?: never;
     options?: never;
     head?: never;
-    /** @description Records a preliminary decision, which the applicant sees once it is released. A change to a released decision is shown to the applicant immediately. */
+    /** @description Records a preliminary decision, which the applicant sees once it is released. Returning an application to pending takes effect immediately. */
     patch: operations["decide_application"];
     trace?: never;
   };
@@ -479,6 +479,7 @@ export interface components {
           [key: string]: string;
         };
       } | null;
+      travel_reimbursement?: components["schemas"]["TravelReimbursement"] | null;
       user_id: string;
       /**
        * Format: int32
@@ -508,7 +509,7 @@ export interface components {
       applications: components["schemas"]["DecisionTarget"][];
       /** @description Why the decisions changed. Required to change a released acceptance or rejection. */
       reason?: string | null;
-      /** @description `accepted`, `rejected` or `waitlisted`. */
+      /** @description `accepted`, `rejected`, `waitlisted` or `pending`. */
       status: string;
     };
     CreateHackathon: {
@@ -523,7 +524,7 @@ export interface components {
     Decision: {
       /** @description Why the decision changed. Required to change a released acceptance or rejection. */
       reason?: string | null;
-      /** @description `accepted`, `rejected` or `waitlisted`. */
+      /** @description `accepted`, `rejected`, `waitlisted` or `pending`. */
       status: string;
       /**
        * Format: int32
@@ -775,6 +776,11 @@ export interface components {
        *     Defaults to America/New_York on create.
        */
       time_zone?: string | null;
+      /**
+       * @description Checkbox ID whose checked answer requests travel funding. An empty string disables
+       *     detection from answers. Omit on update to retain the current question.
+       */
+      travel_request_question?: string | null;
     };
     TravelDecision: {
       /**

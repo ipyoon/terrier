@@ -80,6 +80,7 @@
     { status: "accepted", label: "Accept", done: "Accepted." },
     { status: "waitlisted", label: "Waitlist", done: "Waitlisted." },
     { status: "rejected", label: "Reject", done: "Rejected." },
+    { status: "pending", label: "Return to pending", done: "Returned to pending." },
   ];
 
   let reason = $state("");

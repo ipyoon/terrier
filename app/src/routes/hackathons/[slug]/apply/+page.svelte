@@ -40,6 +40,7 @@
   const contactEmail = $derived(settings?.contact_email.trim());
   const application = $derived(editor?.application ?? null);
   const status = $derived(editor?.status ?? null);
+  const travel = $derived(application?.travel_reimbursement);
   const decided = $derived(status !== null && status !== "pending");
 
   // Reviewers see the submitted revision, so a locked application shows it rather than the draft.
@@ -408,6 +409,16 @@
           <p>You declined your offer.</p>
         {:else if application.status === "accepted" && application.attendance_status}
           <p>Attendance: {application.attendance_status}.</p>
+        {/if}
+        {#if travel?.status === "denied" || travel?.status === "rejected"}
+          <p>Your travel reimbursement request was denied.</p>
+        {:else if travel?.status === "partial"}
+          <p>Your travel reimbursement request was partially approved.</p>
+          {#if travel.partial_message}<p>{travel.partial_message}</p>{/if}
+        {:else if travel?.status === "approved" || travel?.status === "paid"}
+          <p>Your travel reimbursement request was approved{travel.approved_amount && travel.currency
+            ? ` for ${travel.approved_amount} ${travel.currency}`
+            : ""}.</p>
         {/if}
         {#if status === "withdrawn"}
           <p>You withdrew this application.</p>

@@ -22,7 +22,7 @@
   let stale = $state(false);
   let saving = $state(false);
   let saved = $state(false);
-  const closed = $derived(request && ["paid", "rejected", "denied", "withdrawn"].includes(request.status));
+  const closed = $derived(request && ["paid", "withdrawn"].includes(request.status));
 
   function restore(value: Request | null) {
     request = value;
@@ -119,7 +119,7 @@
               placeholder="We can cover half your round-trip train fare."
             ></textarea>
             <div class="hint" id="travel-hint">
-              This text appears in the applicant's acceptance email if decision emails are enabled. Include the expense and what you can cover.
+              Include the expense and what you can cover. The applicant sees this offer on their application page after acceptance.
             </div>
           </div>
         {:else if draft.status === "approved"}
@@ -131,8 +131,6 @@
             <label for="travel-currency">Currency</label>
             <input id="travel-currency" bind:value={draft.currency} maxlength="3" placeholder="USD" required />
           </div>
-        {:else if draft.status === "denied"}
-          <div class="field wide warning">Denying this request closes it. You won't be able to change it here.</div>
         {/if}
         {#if application.decision_released_at}
           <div class="field wide warning">A decision was already released. Saving won't update or resend a previous email.</div>

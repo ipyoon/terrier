@@ -4,15 +4,30 @@ import { travelDecision, travelDraft, travelEmailMessage } from "./travel.ts";
 
 const partial = { version: 4, status: "partial", partial_message: "Half your train fare." };
 
-void test("only saved partial travel decisions add text to acceptance emails", () => {
+void test("travel outcomes add decision text to acceptance email previews", () => {
   assert.equal(travelEmailMessage(partial), partial.partial_message);
   assert.equal(
     travelEmailMessage({ ...partial, partial_message: "  Train fare.\nBus fare. " }),
     "Train fare.\nBus fare.",
   );
-  for (const status of ["approved", "denied", "pending", "withdrawn", "paid", "rejected"]) {
-    assert.equal(travelEmailMessage({ ...partial, status }), null);
+  for (const status of ["approved", "paid"]) {
+    assert.equal(
+      travelEmailMessage({ ...partial, status, approved_amount: "75", currency: "USD" }),
+      "Your travel reimbursement request was approved for 75 USD.",
+    );
   }
+  for (const status of ["denied", "rejected"]) {
+    assert.equal(
+      travelEmailMessage({ ...partial, status }),
+      "Your travel reimbursement request was denied.",
+    );
+  }
+  assert.equal(
+    travelEmailMessage({ ...partial, status: "pending" }),
+    "You will not receive a travel reimbursement.",
+  );
+  assert.equal(travelEmailMessage(null, true), "You will not receive a travel reimbursement.");
+  assert.equal(travelEmailMessage({ ...partial, status: "withdrawn" }, true), null);
   assert.equal(travelEmailMessage(null), null);
 });
 

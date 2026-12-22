@@ -120,6 +120,9 @@ struct Application {
     confirmation_deadline: Option<String>,
     /// When the decision was shown to the applicant; `null` while it is preliminary.
     decision_released_at: Option<String>,
+    /// Current travel funding decision for the owner of a released acceptance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    travel_reimbursement: Option<crate::reimbursements::TravelReimbursement>,
     /// Uploaded files. Application managers see only files used by a submitted revision.
     files: Vec<FileInfo>,
     /// Labels for selected options from the submitted form, keyed by question and option ID.
@@ -162,6 +165,7 @@ impl Application {
         let status = preliminary.or(model.status.as_ref());
         Ok(Self {
             files: visible_files(&model, access)?,
+            travel_reimbursement: None,
             id: model.id.to_string(),
             user_id: model.user_id.to_string(),
             applicant: applicant.into(),
@@ -484,7 +488,16 @@ async fn read_application(
     } else {
         false
     };
+    let travel = if target.access == ApplicationAccess::Owner
+        && model.status == Some(db_enum::ApplicationStatus::Accepted)
+        && model.decision_released_at.is_some()
+    {
+        crate::reimbursements::travel_outcome(&state.db, model.id).await?
+    } else {
+        None
+    };
     let mut application = Application::view(model, &applicant, target.access)?;
+    application.travel_reimbursement = travel;
     application.edits_locked = edits_locked.then_some(true);
     Ok(Json(ApplicationDetail {
         application,
@@ -651,7 +664,7 @@ async fn respond_to_offer(
     } else {
         AttendanceStatus::Declined
     };
-    let saved = audited!(audit, Scope::Hackathon(applicant.hackathon_id), |db| {
+    let (saved, travel) = audited!(audit, Scope::Hackathon(applicant.hackathon_id), |db| {
         let current = applications_in(applicant.hackathon_id, ApplicationAccess::Owner)
             .filter(application::Column::UserId.eq(applicant.user_id))
             .lock_exclusive()
@@ -663,8 +676,9 @@ async fn respond_to_offer(
                 "You do not have an offer to respond to.".into(),
             ));
         }
+        let travel = crate::reimbursements::travel_outcome(db, current.id).await?;
         if current.attendance_status.as_ref() == Some(&status) {
-            return Ok(current);
+            return Ok((current, travel));
         }
         if current.version != input.version {
             return Err(ApiError::Stale(
@@ -690,14 +704,12 @@ async fn respond_to_offer(
         if input.attending {
             change.preliminary_status = Set(None);
         }
-        Ok(change.update(db).await?)
+        Ok((change.update(db).await?, travel))
     })
     .await?;
-    Ok(Json(Application::view(
-        saved,
-        user.user(),
-        ApplicationAccess::Owner,
-    )?))
+    let mut application = Application::view(saved, user.user(), ApplicationAccess::Owner)?;
+    application.travel_reimbursement = travel;
+    Ok(Json(application))
 }
 
 pub(crate) fn statement(sql: &str, values: impl IntoIterator<Item = sea_orm::Value>) -> Statement {
@@ -958,7 +970,7 @@ pub(crate) async fn open_hackathon(
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct Decision {
-    /// `accepted`, `rejected` or `waitlisted`.
+    /// `accepted`, `rejected`, `waitlisted` or `pending`.
     status: String,
     /// The application `version` this decision is based on.
     version: i32,
@@ -976,11 +988,11 @@ fn parse_decision(
 ) -> Result<(db_enum::ApplicationStatus, Option<String>), ApiError> {
     let status = db_enum::ApplicationStatus::try_from_value(&status.to_owned())
         .ok()
-        .filter(is_decision)
+        .filter(|status| is_decision(status) || *status == db_enum::ApplicationStatus::Pending)
         .ok_or_else(|| {
             ApiError::Validation(BTreeMap::from([(
                 "status".into(),
-                "Choose accepted, rejected or waitlisted.".into(),
+                "Choose accepted, rejected, waitlisted or pending.".into(),
             )]))
         })?;
     let reason = reason
@@ -1001,7 +1013,7 @@ fn parse_decision(
 
 #[utoipa::path(patch, path = "/api/hackathons/{slug}/applications/{user_id}/status", tag = "applications",
     description = "Records a preliminary decision, which the applicant sees once it is released. \
-        A change to a released decision is shown to the applicant immediately.",
+        Returning an application to pending takes effect immediately.",
     params(("slug" = String, Path, description = "Hackathon slug"),
         ("user_id" = String, Path, description = "Applicant's Terrier user UUID")),
     request_body = Decision,
@@ -1057,7 +1069,7 @@ struct DecisionTarget {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct BulkDecision {
-    /// `accepted`, `rejected` or `waitlisted`.
+    /// `accepted`, `rejected`, `waitlisted` or `pending`.
     status: String,
     applications: Vec<DecisionTarget>,
     /// Why the decisions changed. Required to change a released acceptance or rejection.
@@ -1349,7 +1361,17 @@ async fn decide(
 
     let rules = confirmation_rules(db, decider.hackathon_id).await?;
     let mut change = application::ActiveModel::from(current.clone());
-    change.preliminary_status = Set((current.status.as_ref() != Some(&status)).then_some(status));
+    if status == ApplicationStatus::Pending {
+        change.status = Set(Some(status));
+        change.preliminary_status = Set(None);
+        change.decision_released_at = Set(None);
+        change.attendance_status = Set(None);
+        change.confirmation_deadline = Set(None);
+        crate::decision_email::supersede_queued(db, [current.id]).await?;
+    } else {
+        change.preliminary_status =
+            Set((current.status.as_ref() != Some(&status)).then_some(status));
+    }
     change.decided_by = Set(Some(decider.decider_id));
     change.decided_at = Set(Some(rules.now));
     change.decision_reason = Set(reason);

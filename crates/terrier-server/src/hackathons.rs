@@ -32,7 +32,7 @@ use crate::{
     },
     error::{ApiError, ErrorResponse},
     files::{FileField, FileFields, default_file_fields, parse_file_fields, validate_file_fields},
-    forms::Form,
+    forms::{Form, is_key},
     state::AppState,
 };
 
@@ -83,6 +83,8 @@ struct Settings {
     /// Allow managers to record new travel requests from submitted applications.
     /// Defaults to false on create. Omit on update to keep the existing setting.
     allow_travel_requests: Option<bool>,
+    /// Checkbox ID whose checked answer requests travel funding. An empty string disables detection from answers. Omit on update to retain the current question.
+    travel_request_question: Option<String>,
     /// IANA time zone for the event. Omit to retain the current setting on update.
     /// Defaults to America/New_York on create.
     time_zone: Option<String>,
@@ -150,6 +152,16 @@ impl Settings {
                 }
             }
         }
+        if self
+            .travel_request_question
+            .as_deref()
+            .is_some_and(|id| !id.is_empty() && !is_key(id))
+        {
+            errors.insert(
+                "settings.travel_request_question".into(),
+                "Choose a valid question ID.".into(),
+            );
+        }
         if self.confirmation_deadline.is_some() && self.confirmation_window_days.is_some() {
             errors.insert(
                 "settings.confirmation_deadline".into(),
@@ -216,6 +228,10 @@ impl Settings {
             && self.allow_travel_requests.is_none_or(|allow| {
                 allow == travel_requests_allowed(&current.reimbursement_categories)
             })
+            && self
+                .travel_request_question
+                .as_deref()
+                .is_none_or(|id| id == travel_request_question(&current.reimbursement_categories))
     }
 
     fn apply(self, model: &mut hackathon::ActiveModel) -> Result<(), ApiError> {
@@ -238,23 +254,33 @@ impl Settings {
         if let Some(lock) = self.lock_application_edits_on_decision {
             model.lock_application_edits_on_decision = Set(lock);
         }
-        if let Some(allow) = self.allow_travel_requests {
+        if self.allow_travel_requests.is_some() || self.travel_request_question.is_some() {
             let mut categories = model
                 .reimbursement_categories
                 .take()
                 .unwrap_or_else(|| json!({}));
-            if allow != travel_requests_allowed(&categories) {
+            let enabled = self
+                .allow_travel_requests
+                .filter(|allow| *allow != travel_requests_allowed(&categories));
+            let question = self
+                .travel_request_question
+                .filter(|id| id != travel_request_question(&categories));
+            if enabled.is_some() || question.is_some() {
                 let travel = categories
                     .as_object_mut()
                     .context("invalid reimbursement categories")
                     .map_err(ApiError::Internal)?
                     .entry("travel")
-                    .or_insert_with(|| json!({}));
-                travel
+                    .or_insert_with(|| json!({}))
                     .as_object_mut()
                     .context("invalid travel reimbursement category")
-                    .map_err(ApiError::Internal)?
-                    .insert("enabled".into(), json!(allow));
+                    .map_err(ApiError::Internal)?;
+                if let Some(enabled) = enabled {
+                    travel.insert("enabled".into(), json!(enabled));
+                }
+                if let Some(question) = question {
+                    travel.insert("request_question".into(), json!(question));
+                }
             }
             model.reimbursement_categories = Set(categories);
         }
@@ -270,6 +296,13 @@ impl Settings {
 
 pub(crate) fn travel_requests_allowed(categories: &Value) -> bool {
     categories.pointer("/travel/enabled") == Some(&Value::Bool(true))
+}
+
+pub(crate) fn travel_request_question(categories: &Value) -> &str {
+    categories
+        .pointer("/travel/request_question")
+        .and_then(Value::as_str)
+        .unwrap_or("travel_reimbursement")
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -323,6 +356,9 @@ impl TryFrom<hackathon::Model> for Hackathon {
                 allow_travel_requests: Some(travel_requests_allowed(
                     &model.reimbursement_categories,
                 )),
+                travel_request_question: Some(
+                    travel_request_question(&model.reimbursement_categories).into(),
+                ),
                 time_zone: Some(model.time_zone),
             },
         })

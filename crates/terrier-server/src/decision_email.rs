@@ -25,6 +25,7 @@ use crate::{
         user,
     },
     error::{ApiError, ErrorResponse},
+    reimbursements::travel_release_message,
     state::AppState,
 };
 
@@ -223,6 +224,19 @@ async fn partial_messages(
     Ok(messages)
 }
 
+pub(crate) async fn supersede_queued(
+    db: &DatabaseTransaction,
+    application_ids: impl IntoIterator<Item = Uuid>,
+) -> Result<(), ApiError> {
+    outbox::Entity::update_many()
+        .col_expr(outbox::Column::Status, Expr::val("superseded"))
+        .filter(outbox::Column::ApplicationId.is_in(application_ids))
+        .filter(outbox::Column::Status.eq("queued"))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
 pub(crate) async fn enqueue(
     db: &DatabaseTransaction,
     hackathon_id: Uuid,
@@ -231,12 +245,7 @@ pub(crate) async fn enqueue(
     if released.is_empty() {
         return Ok(());
     }
-    outbox::Entity::update_many()
-        .col_expr(outbox::Column::Status, Expr::val("superseded"))
-        .filter(outbox::Column::ApplicationId.is_in(released.iter().map(|model| model.id)))
-        .filter(outbox::Column::Status.eq("queued"))
-        .exec(db)
-        .await?;
+    supersede_queued(db, released.iter().map(|model| model.id)).await?;
     let settings = configuration(db, hackathon_id).await?.settings;
     if !settings.enabled {
         return Ok(());
@@ -270,6 +279,12 @@ pub(crate) async fn enqueue(
                 message.push_str("\n\n");
                 message.push_str(offer.trim());
             }
+        }
+        if model.status == Some(ApplicationStatus::Accepted)
+            && let Some(travel) = travel_release_message(db, &event, model).await?
+        {
+            message.push_str("\n\n");
+            message.push_str(&travel);
         }
         let confirmation_deadline_label = model
             .confirmation_deadline

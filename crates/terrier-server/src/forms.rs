@@ -230,7 +230,7 @@ pub struct FieldOption {
     pub label: String,
 }
 
-fn is_key(id: &str) -> bool {
+pub(crate) fn is_key(id: &str) -> bool {
     id.len() <= 64
         && id.starts_with(|c: char| c.is_ascii_lowercase())
         && id

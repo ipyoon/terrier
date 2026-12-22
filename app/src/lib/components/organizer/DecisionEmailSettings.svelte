@@ -8,13 +8,14 @@
   type Application = components["schemas"]["Application"];
   type Outcome = "accepted" | "waitlisted" | "rejected";
 
-  let { slug, name, confirmationDeadline, confirmationWindowDays, timeZone, applications }: {
+  let { slug, name, confirmationDeadline, confirmationWindowDays, timeZone, applications, travelRequestQuestion }: {
     slug: string;
     name: string;
     confirmationDeadline: string | null;
     confirmationWindowDays: number | null;
     timeZone: string;
     applications: Application[];
+    travelRequestQuestion: string | null;
   } = $props();
   let configuration = $state<Configuration>();
   let outcome = $state<Outcome>("accepted");
@@ -30,7 +31,7 @@
   const acceptedApplicants = $derived(applications.filter((application) => application.status === "accepted"));
   let previewApplicantId = $derived(acceptedApplicants[0]?.user_id);
   const previewApplicant = $derived(acceptedApplicants.find(({ user_id }) => user_id === previewApplicantId));
-  let funding = $derived(configuration && outcome === "accepted" && previewApplicant ? loadFunding(previewApplicant.user_id) : null);
+  let funding = $derived(configuration && outcome === "accepted" && previewApplicant ? loadFunding(previewApplicant) : null);
   let now = $state(Date.now());
   const fixedDeadline = $derived(confirmationDeadline ? Date.parse(confirmationDeadline) : null);
   const deadlineExpired = $derived(fixedDeadline !== null && fixedDeadline <= now);
@@ -75,12 +76,12 @@
     return () => window.clearInterval(timer);
   });
 
-  async function loadFunding(user_id: string) {
+  async function loadFunding(application: Application) {
     const { data, error } = await api.GET("/api/hackathons/{slug}/applications/{user_id}/travel-reimbursement", {
-      params: { path: { slug, user_id } },
+      params: { path: { slug, user_id: application.user_id } },
     });
     if (data === undefined) throw new Error(error?.message ?? "Couldn't load travel funding.");
-    return travelEmailMessage(data);
+    return travelEmailMessage(data, travelRequestQuestion !== null && application.data[travelRequestQuestion] === true);
   }
 
   function edited() {
@@ -185,7 +186,7 @@
                 <p class="hint">Already released. This shows the current draft, not the email sent earlier.</p>
               {/if}
             {:else}
-              <p class="hint">Choose an accepted applicant once available to see their saved partial travel offer.</p>
+              <p class="hint">Choose an accepted applicant once available to see their travel reimbursement decision.</p>
             {/if}
             {#if confirmationWindowDays !== null}
               <p class="hint">The deadline assumes release today.</p>
@@ -206,11 +207,11 @@
             {#await funding}
               <p role="status">Loading travel funding...</p>
             {:then offer}
-              <p class="hint">{offer ? "The saved partial travel offer appears after your message." : "No partial travel offer. The email omits the travel paragraph."}</p>
+              {#if !offer}<p class="hint">No travel reimbursement decision for this applicant.</p>{/if}
               {@render email(template.subject, template.message, offer)}
             {:catch}
               <p role="alert">Couldn't load travel funding for this preview.</p>
-              <button type="button" class="secondary" onclick={() => funding = loadFunding(previewApplicantId!)}>Retry</button>
+              <button type="button" class="secondary" onclick={() => funding = loadFunding(previewApplicant!)}>Retry</button>
             {/await}
           {:else}
             {@render email(template.subject, template.message, null)}

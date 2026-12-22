@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { toLocalInput, fromLocalInput, browserTimeZone } from "$lib/datetime";
+  import { formFields } from "$lib/forms/form";
   import type { components } from "$lib/api/schema";
 
   type Settings = components["schemas"]["Settings"];
@@ -19,6 +20,7 @@
     ...initial,
     time_zone: initial.time_zone ?? "America/New_York",
     allow_travel_requests: initial.allow_travel_requests ?? false,
+    travel_request_question: initial.travel_request_question ?? "travel_reimbursement",
     allow_application_edits: initial.allow_application_edits ?? true,
     lock_application_edits_on_decision: initial.lock_application_edits_on_decision ?? false,
     bug_report_url: initial.bug_report_url ?? "",
@@ -33,6 +35,8 @@
   );
   let confirmationDate = $state(untrack(() => toLocalInput(initial.confirmation_deadline ?? "")));
   let confirmationDays = $state(untrack(() => initial.confirmation_window_days ?? 7));
+
+  const travelQuestions = $derived(formFields(initial.application_schema).filter((field) => field.type === "checkbox"));
 
   let errors = $state<Record<string, string>>({});
   let saving = $state(false);
@@ -216,6 +220,21 @@
       </div>
       {#if errors.allow_travel_requests}<p role="alert">{errors.allow_travel_requests}</p>{/if}
     </div>
+    {#if form.allow_travel_requests}
+      <div class="field wide">
+        <label for="travel_request_question">Travel request checkbox</label>
+        <select id="travel_request_question" bind:value={form.travel_request_question}>
+          <option value="">Use recorded travel requests only</option>
+          {#if form.travel_request_question && !travelQuestions.some((field) => field.id === form.travel_request_question)}
+            <option value={form.travel_request_question}>{form.travel_request_question}</option>
+          {/if}
+          {#each travelQuestions as field (field.id)}
+            <option value={field.id}>{field.label}</option>
+          {/each}
+        </select>
+        {#if errors.travel_request_question}<p role="alert">{errors.travel_request_question}</p>{/if}
+      </div>
+    {/if}
   </fieldset>
 
   <fieldset>

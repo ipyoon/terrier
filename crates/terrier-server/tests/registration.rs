@@ -1244,7 +1244,7 @@ async fn managers_decide_and_explain_reversals() -> anyhow::Result<()> {
         (
             &manager,
             hacker.user_id,
-            json!({"status": "pending", "version": version}),
+            json!({"status": "withdrawn", "version": version}),
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
@@ -1642,7 +1642,7 @@ async fn bulk_decisions_change_all_or_nothing() -> anyhow::Result<()> {
 
     for (body, expected) in [
         (
-            json!({"status": "pending", "applications": both}),
+            json!({"status": "withdrawn", "applications": both}),
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         (
@@ -2291,7 +2291,10 @@ async fn partial_funding_snapshots_are_scoped_to_each_acceptance() -> anyhow::Re
             "Welcome to Fixture!\n\nOne hotel night.\n\nHalf your train fare.",
         ),
         ("travel", "Welcome to Fixture!\n\nUp to $40 for travel."),
-        ("other", "Welcome to Fixture!"),
+        (
+            "other",
+            "Welcome to Fixture!\n\nYour travel reimbursement request was approved for 100 USD.",
+        ),
         ("none", "Welcome to Fixture!"),
         ("waiting", "Waitlisted"),
         ("rejected", "Rejected"),
@@ -2433,12 +2436,12 @@ async fn managers_record_travel_offers_from_submitted_applications() -> anyhow::
     assert_eq!(status, StatusCode::OK);
     assert_eq!(result["partial_message"], Value::Null);
     assert_eq!(result["version"], 4);
-    let closed = json!({"application_version":version, "version":4, "status":"partial",
+    let reopened = json!({"application_version":version, "version":4, "status":"partial",
         "partial_message":"A new offer."});
-    assert_eq!(
-        put(&app, &manager, &path, closed).await?.0,
-        StatusCode::CONFLICT
-    );
+    let (status, reopened) = put(&app, &manager, &path, reopened).await?;
+    assert_eq!(status, StatusCode::OK, "{reopened}");
+    assert_eq!(reopened["partial_message"], "A new offer.");
+    assert_eq!(reopened["version"], 5);
     app.close().await
 }
 
@@ -2540,5 +2543,200 @@ async fn travel_offer_reaches_only_the_released_acceptance() -> anyhow::Result<(
     assert_eq!(release_all(&app, &manager, "trip").await?.0, StatusCode::OK);
     assert_eq!(scalar(&app, "SELECT count(*) AS value FROM decision_email_outbox
         WHERE recipient='traveler@example.com' AND message=E'Welcome!\\n\\nWe can cover half your fare.'").await?, 1);
+    app.close().await
+}
+
+#[tokio::test]
+async fn acceptance_email_includes_travel_decisions() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let manager = app.login("manager").await?;
+    let id = hackathon(&app, "trip", "1 day").await?;
+    organizer(&app, id, manager.user_id, "'application_management'").await?;
+    fixture(&app, Scope::HackathonExclusive(id), format!(r#"
+        UPDATE hackathon SET reimbursement_categories='{{"travel":{{"enabled":true,"request_question":"need_travel"}}}}',
+            application_schema='{{"sections":[{{"title":"Application","rows":[[{{"id":"need_travel","label":"Request travel reimbursement","type":"checkbox","required":false}}]]}}]}}'
+        WHERE id='{id}'"#)).await?;
+    let settings = "/api/hackathons/trip/decision-email";
+    let (_, mut config) = get(&app, Some(&manager), settings).await?;
+    config["settings"]["enabled"] = json!(true);
+    assert_eq!(
+        put(&app, &manager, settings, config).await?.0,
+        StatusCode::OK
+    );
+
+    let mut applicants = Vec::new();
+    for (subject, requested, recorded, decision, denied) in [
+        ("checkbox", true, false, "accepted", true),
+        ("funded", true, true, "accepted", false),
+        ("recorded", false, true, "accepted", true),
+        ("no-travel", false, false, "accepted", false),
+        ("waitlisted", true, false, "waitlisted", false),
+    ] {
+        let session = app.login(subject).await?;
+        let path = format!("/api/hackathons/trip/applications/{}", session.user_id);
+        let (status, row) = put(
+            &app,
+            &session,
+            &path,
+            json!({"data":{"need_travel":requested},"submit":true}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{row}");
+        if recorded {
+            let application_id = row["id"].as_str().unwrap();
+            fixture(&app, Scope::HackathonExclusive(id), format!(
+                "INSERT INTO reimbursement_application(id, application_id, hackathon_id, category_key, status, data)
+                 VALUES(gen_random_uuid(),'{application_id}','{id}','travel','pending','{{}}')"
+            )).await?;
+        }
+        if subject == "funded" {
+            let (status, funding) = put(
+                &app,
+                &manager,
+                &format!("{path}/travel-reimbursement"),
+                json!({
+                    "application_version": row["version"], "version": 1,
+                    "status": "approved", "approved_amount": "75", "currency": "USD"
+                }),
+            )
+            .await?;
+            assert_eq!(status, StatusCode::OK, "{funding}");
+        }
+        let (status, body) = decide(
+            &app,
+            &manager,
+            "trip",
+            session.user_id,
+            json!({"status":decision,"version":row["version"]}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, before) = get(&app, Some(&session), &path).await?;
+        assert!(before.get("travel_reimbursement").is_none());
+        applicants.push((subject, session, path, decision, denied));
+    }
+
+    let (status, body) = release_all(&app, &manager, "trip").await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for (subject, session, path, decision, denied) in applicants {
+        let (status, detail) = get(&app, Some(&session), &path).await?;
+        assert_eq!(status, StatusCode::OK, "{detail}");
+        assert_eq!(detail["status"], decision);
+        assert_eq!(
+            detail["travel_reimbursement"]["status"].as_str(),
+            if subject == "funded" {
+                Some("approved")
+            } else {
+                denied.then_some("denied")
+            }
+        );
+        assert_eq!(scalar(&app, &format!(
+            "SELECT count(*) AS value FROM decision_email_outbox WHERE recipient='{subject}@example.com'
+             AND message LIKE '%You will not receive a travel reimbursement.%'"
+        )).await?, i64::from(denied));
+        if denied {
+            let travel_path = format!("{path}/travel-reimbursement");
+            let (status, revised) = put(
+                &app,
+                &manager,
+                &travel_path,
+                json!({
+                    "application_version": detail["version"],
+                    "version": detail["travel_reimbursement"]["version"],
+                    "status":"approved", "approved_amount":"125", "currency":"USD"
+                }),
+            )
+            .await?;
+            assert_eq!(status, StatusCode::OK, "{revised}");
+            let (_, updated) = get(&app, Some(&session), &path).await?;
+            assert_eq!(updated["travel_reimbursement"]["status"], "approved");
+            assert_eq!(updated["travel_reimbursement"]["approved_amount"], "125");
+        }
+    }
+    assert_eq!(scalar(&app,
+        "SELECT count(*) AS value FROM decision_email_outbox WHERE recipient='funded@example.com'
+         AND message LIKE '%Your travel reimbursement request was approved for 75 USD.%'"
+    ).await?, 1);
+    app.close().await
+}
+
+#[tokio::test]
+async fn managers_return_preliminary_and_released_decisions_to_pending() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let manager = app.login("manager").await?;
+    let applicant = app.login("applicant").await?;
+    let id = hackathon(&app, "reset", "1 day").await?;
+    organizer(&app, id, manager.user_id, "'application_management'").await?;
+    let settings = "/api/hackathons/reset/decision-email";
+    let (_, mut config) = get(&app, Some(&manager), settings).await?;
+    config["settings"]["enabled"] = json!(true);
+    assert_eq!(
+        put(&app, &manager, settings, config).await?.0,
+        StatusCode::OK
+    );
+    let path = format!("/api/hackathons/reset/applications/{}", applicant.user_id);
+    let version = submitted(&app, &applicant, "reset").await?;
+    let (status, preliminary) = decide(
+        &app,
+        &manager,
+        "reset",
+        applicant.user_id,
+        json!({"status":"accepted","version":version}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{preliminary}");
+    let (status, reset) = decide(
+        &app,
+        &manager,
+        "reset",
+        applicant.user_id,
+        json!({"status":"pending","version":preliminary["version"]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{reset}");
+    assert_eq!(reset["status"], "pending");
+    assert!(reset["published_status"].is_null());
+
+    let (status, preliminary) = decide(
+        &app,
+        &manager,
+        "reset",
+        applicant.user_id,
+        json!({"status":"accepted","version":reset["version"]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{preliminary}");
+    assert_eq!(
+        release_all(&app, &manager, "reset").await?.0,
+        StatusCode::OK
+    );
+    let (_, released) = get(&app, Some(&applicant), &path).await?;
+    let mut reset = json!({"status":"pending","version":released["version"]});
+    assert_eq!(
+        decide(&app, &manager, "reset", applicant.user_id, reset.clone())
+            .await?
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    reset["reason"] = json!("Return to review");
+    let (status, result) = decide(&app, &manager, "reset", applicant.user_id, reset).await?;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let (_, visible) = get(&app, Some(&applicant), &path).await?;
+    assert_eq!(visible["status"], "pending");
+    for field in [
+        "decision_released_at",
+        "attendance_status",
+        "confirmation_deadline",
+    ] {
+        assert!(visible[field].is_null(), "{field}: {visible}");
+    }
+    assert_eq!(
+        scalar(
+            &app,
+            "SELECT count(*) AS value FROM decision_email_outbox WHERE status='superseded'"
+        )
+        .await?,
+        1
+    );
     app.close().await
 }

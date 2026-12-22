@@ -124,7 +124,7 @@ In an application, open the PDF filename to preview the resume in a new tab or c
 
 Open an applicant in **Applications** and review their answers. Under **Travel funding**, confirm that the applicant requested support if this is their first decision. If you cannot find the controls, ask a hackathon admin to [enable travel requests](hackathon-setup.md#travel-requests).
 
-Choose **Partial funding** and write the exact offer the applicant should receive. Choose **Full approval** to record a fixed amount and currency, or **Deny request** to close the request. Select **Save travel funding** separately from the admission decision. Reopen the review to check the saved offer.
+Choose **Partial funding** and write the exact offer the applicant should receive. Choose **Full approval** to record a fixed amount and currency, or **Deny request** to decline funding. Select **Save travel funding** separately from the admission decision. To reverse a denial, select **Full approval** or **Partial funding** and save. Accepted applicants see the current funding decision on their application page.
 
 Save before releasing acceptances. If decision emails are enabled, Terrier includes the saved partial offer when it queues an acceptance. Changes after release do not update a queued message or send a replacement.
 
@@ -151,15 +151,15 @@ For example, to record a first partial offer on application revision 3, send the
 | -- | -- |
 | `partial` | A nonblank `partial_message` for the applicant's [acceptance email](#decision-emails). |
 | `approved` | A nonnegative decimal string in `approved_amount` and a three-letter uppercase `currency`, such as `"125.50"` and `"USD"`. |
-| `denied` | Omit the message, amount and currency. This closes the request. |
+| `denied` | Omit the message, amount and currency. Select approval or partial funding to reverse a denial. |
 
 A successful save returns the updated request and its new version. Switching decisions clears fields that no longer apply. Saving does not change admission or attendance, release a decision or send an email. Save funding offers before releasing acceptances.
 
-On `409 stale_revision`, reload both the application and travel request before deciding again. Withdrawn applications and closed requests (denied, withdrawn, legacy rejected or paid) return `409 conflict` on save. On `422`, show the field errors and correct the decision.
+On `409 stale_revision`, reload both the application and travel request before deciding again. Withdrawn applications and withdrawn or paid requests return `409 conflict` on save. On `422`, show the field errors and correct the decision.
 
 ## Decide an application
 
-Application managers and admins accept, waitlist or reject a submitted application with `PATCH /api/hackathons/{slug}/applications/{user_id}/status`:
+Application managers and admins record or reset a submitted application decision with `PATCH /api/hackathons/{slug}/applications/{user_id}/status`:
 
 ```ts
 const { data, error, response } = await api.PATCH("/api/hackathons/{slug}/applications/{user_id}/status", {
@@ -168,8 +168,8 @@ const { data, error, response } = await api.PATCH("/api/hackathons/{slug}/applic
 });
 ```
 
-- `status` is `accepted`, `waitlisted` or `rejected`. Applications can't be returned to `pending`.
-- Recording a decision leaves the published status and attendance unchanged until you [release it](#release-decisions). Recording a decision that matches the published status clears the preliminary change.
+- `status` is `accepted`, `waitlisted`, `rejected` or `pending`. Choose **Return to pending** in application review to clear a preliminary or released decision immediately. This removes any attendance offer and cancels queued decision emails that have not started delivery.
+- Recording an acceptance, waitlist or rejection leaves the published status and attendance unchanged until you [release it](#release-decisions). Recording a decision that matches the published status clears the preliminary change.
 - A reason is required when proposing a change to a published acceptance or rejection. The reason is stored with the decision and in the audit log.
 - `version` is the application version you decided from. If the application changed since, the request fails with 409 `stale_revision`; reload it and decide again.
 - An applicant who confirmed attendance can't have their decision changed (409).
@@ -238,10 +238,16 @@ In **Applications**, open **Decision emails** to edit the subject and message fo
 
 Turn on **Email applicants when decisions are released** to queue emails for future releases. Saving preliminary decisions and editing templates do not queue messages. Each release uses the saved template at the time of release. Email delivery runs separately from decision publication.
 
-In **Decision emails**, select **Accepted** and choose an applicant under **Preview for**. The preview combines your current template with their saved partial travel offer. It assumes release today and covers travel only. Changing the preview selection does not send email or change who receives it.
+In **Decision emails**, select **Accepted** and choose an applicant under **Preview for**. The preview combines your current template with their travel reimbursement decision. It assumes release today and covers travel only. Changing the preview selection does not send email or change who receives it.
 
 When you release an acceptance, Terrier appends the applicant's saved partial funding messages after the template and before the confirmation deadline and application link. Each partially funded category gets its own paragraph, ordered by category key. Include the expense and the offer in each message, such as "We can cover half your train fare."
 
-Other reimbursement statuses and internal decision reasons add no text. Waitlist and rejection emails never include funding messages. Changing a reimbursement after release does not change a queued email or send another one.
+An acceptance email also includes a travel denial or the approved amount and currency for full travel funding. Funding messages appear only in acceptances. Each email uses the funding decision saved when the acceptance was released.
 
 Production uses the SMTP settings supplied by Governance. To capture messages on a local test instance instead, set `DECISION_EMAIL_CAPTURE_DIR` to an existing private directory and omit the SMTP configuration. The server writes an EML file for each delivery. Use a disposable database and synthetic applicants for previews.
+
+### Automatic travel funding decisions
+
+When decision emails are enabled, releasing an acceptance denies any pending travel request without an approved or partial offer. The acceptance email and the applicant's application page both show the outcome. For an automatic denial, the email says the applicant will not receive travel reimbursement.
+
+To recognize travel requests directly from submitted answers, add a checkbox to the application form. Enable travel requests in hackathon settings and select that field under **Travel request checkbox**. Existing request records are also recognized.
