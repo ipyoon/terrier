@@ -45,3 +45,13 @@ export function describeStatuses(applications: Application[]) {
   }
   return [...counts].map(([status, count]) => `${count} ${status}`).join(", ");
 }
+
+/** Checks or unchecks `ids` and keeps every other checked ID, including rows hidden by filters. */
+export function setChecked(checked: string[], ids: string[], on: boolean) {
+  const next = new Set(checked);
+  for (const id of ids) {
+    if (on) next.add(id);
+    else next.delete(id);
+  }
+  return [...next];
+}

@@ -5,6 +5,7 @@ import {
   describeStatuses,
   isPreliminary,
   needsReason,
+  setChecked,
   updateApplications,
 } from "./list.ts";
 import { applyView, emptyView } from "./table-view.ts";
@@ -106,5 +107,17 @@ void test("decision filters prioritize the new unpublished decision", () => {
   ];
   assert.deepEqual(ids(applyView(rows, [], { ...emptyView(), decisions: ["Not released"] })), [
     "staged",
+  ]);
+});
+
+void test("checking rows keeps rows hidden by a search checked", () => {
+  const checked = setChecked(["user-a"], ["user-b"], true);
+  assert.deepEqual(checked, ["user-a", "user-b"]);
+  assert.deepEqual(setChecked(checked, ["user-a"], true), ["user-a", "user-b"]);
+});
+
+void test("unchecking shown rows leaves hidden checked rows alone", () => {
+  assert.deepEqual(setChecked(["user-a", "user-b", "user-c"], ["user-b", "user-c"], false), [
+    "user-a",
   ]);
 });

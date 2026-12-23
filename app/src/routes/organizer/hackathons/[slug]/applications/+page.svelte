@@ -2,7 +2,14 @@
   import { page } from "$app/state";
   import { api } from "$lib/api/client";
   import type { components } from "$lib/api/schema";
-  import { decidable, describeStatuses, isPreliminary, needsReason, updateApplications } from "$lib/applications/list";
+  import {
+    decidable,
+    describeStatuses,
+    isPreliminary,
+    needsReason,
+    setChecked,
+    updateApplications,
+  } from "$lib/applications/list";
   import { plainPrompt } from "$lib/forms/formatted-text";
   import {
     applyView,
@@ -297,8 +304,10 @@
   // User IDs of the rows checked for a bulk action.
   let checked = $state<string[]>([]);
   const checkedRows = $derived(new Set(checked));
-  const selectedRows = $derived(visible.filter((application) => checkedRows.has(application.user_id)));
-  const allChecked = $derived(selectedRows.length > 0 && selectedRows.length === visible.length);
+  const selectedRows = $derived(applications?.filter((application) => checkedRows.has(application.user_id)) ?? []);
+  const visibleChecked = $derived(visible.filter((application) => checkedRows.has(application.user_id)).length);
+  const allChecked = $derived(visibleChecked > 0 && visibleChecked === visible.length);
+  const hiddenChecked = $derived(selectedRows.length - visibleChecked);
   const unreleased = $derived(applications?.filter(isPreliminary) ?? []);
   const acceptClosed = $derived(
     confirmationDeadline != null && new Date(confirmationDeadline).getTime() <= Date.now(),
@@ -306,7 +315,7 @@
 
   function checkAll(event: Event) {
     const on = (event.currentTarget as HTMLInputElement).checked;
-    checked = on ? visible.map((application) => application.user_id) : [];
+    checked = setChecked(checked, visible.map((application) => application.user_id), on);
   }
 
   const decisions = [
@@ -500,7 +509,7 @@
 
 {#if canManage && applications}
   <div class="bulk" role="group" aria-label="Bulk actions">
-    <span>{selectedRows.length} selected</span>
+    <span>{selectedRows.length} selected{hiddenChecked > 0 ? ` (${hiddenChecked} hidden by filters)` : ""}</span>
     {#each decisions as decision (decision.status)}
       <button
         type="button"
@@ -575,7 +584,7 @@
                 aria-label="Select all shown applicants"
                 disabled={visible.length === 0}
                 checked={allChecked}
-                indeterminate={selectedRows.length > 0 && !allChecked}
+                indeterminate={visibleChecked > 0 && !allChecked}
                 onchange={checkAll}
               />
             </th>
@@ -713,8 +722,8 @@
                 <input
                   type="checkbox"
                   aria-label="Select {application.applicant.display_name}"
-                  value={application.user_id}
-                  bind:group={checked}
+                  checked={checkedRows.has(application.user_id)}
+                  onchange={(event) => (checked = setChecked(checked, [application.user_id], event.currentTarget.checked))}
                 />
               </td>
             {/if}
@@ -783,6 +792,9 @@
     {#if skipped > 0}
       <p>{applicants(skipped)} selected {skipped === 1 ? "has" : "have"} no unreleased decision and won't change.</p>
     {/if}
+  {/if}
+  {#if action && action.kind !== "release-all" && hiddenChecked > 0}
+    <p>{applicants(hiddenChecked)} selected {hiddenChecked === 1 ? "is" : "are"} hidden by the current filters.</p>
   {/if}
   {#if bulkError}<p role="alert">{bulkError.text}</p>{/if}
   <div class="buttons">
