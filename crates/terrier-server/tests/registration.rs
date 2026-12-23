@@ -1840,13 +1840,31 @@ async fn managers_export_submitted_applications_as_csv() -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(status, StatusCode::OK);
+    let lines: Vec<&str> = csv.split("\r\n").collect();
+    assert_eq!(
+        lines[0],
+        "\u{feff}\"Name\",\"Email\",\"Status\",\"Decision\",\"Submitted\",\"School\",\"Size\""
+    );
+    assert!(
+        lines[1].starts_with("\"hacker\",\"hacker@example.com\",\"pending\",\"Undecided\",\"20"),
+        "{csv}"
+    );
+    assert!(lines[1].ends_with(",\"'=CMU\",\"Large\""), "{csv}");
+    assert_eq!(lines[2..], [""]);
+    let (_, csv) = export(&app, &manager, "export", json!({"status": "accepted"})).await?;
     assert_eq!(
         csv,
-        "\u{feff}\"Name\",\"Email\",\"Status\",\"School\",\"Size\"\r\n\
-         \"hacker\",\"hacker@example.com\",\"pending\",\"'=CMU\",\"Large\"\r\n"
+        "\u{feff}\"Name\",\"Email\",\"Status\",\"Decision\",\"Submitted\"\r\n"
     );
-    let (_, csv) = export(&app, &manager, "export", json!({"status": "accepted"})).await?;
-    assert_eq!(csv, "\u{feff}\"Name\",\"Email\",\"Status\"\r\n");
+    let (status, csv) = export(
+        &app,
+        &manager,
+        "export",
+        json!({"user_ids": [hacker.user_id]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(csv.lines().count(), 2, "{csv}");
     let exports = scalar(
         &app,
         &format!(
@@ -1856,7 +1874,7 @@ async fn managers_export_submitted_applications_as_csv() -> anyhow::Result<()> {
         ),
     )
     .await?;
-    assert_eq!(exports, 2);
+    assert_eq!(exports, 3);
 
     for (session, body, expected) in [
         (&staff, json!({}), StatusCode::FORBIDDEN),
@@ -1868,8 +1886,18 @@ async fn managers_export_submitted_applications_as_csv() -> anyhow::Result<()> {
         ),
         (
             &manager,
-            json!({"fields": ["resume"]}),
+            json!({"user_ids": [drafter.user_id]}),
             StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            &manager,
+            json!({"user_ids": [hacker.user_id, hacker.user_id]}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            &manager,
+            json!({"user_ids": ["not-a-uuid"]}),
+            StatusCode::BAD_REQUEST,
         ),
         (
             &manager,

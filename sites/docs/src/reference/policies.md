@@ -97,7 +97,7 @@ The handler further limits managers to files used by a submitted revision and re
 | Output | The hackathon |
 | Rejections | 404 for an unknown or inactive hackathon; 403 without `Manager` access; 401 if no current user is present |
 | Admin access | `application_management` and `hackathon_admin` capabilities give `Manager` access |
-| Tests | `tests/registration.rs`: CSV contents, audit record and rejected callers |
+| Tests | `tests/registration.rs`: CSV contents, audit record and rejected callers; `tests/files.rs`: ZIP exports with uploaded files |
 
 ## BrowseDirectory
 

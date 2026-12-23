@@ -31,6 +31,7 @@
     toggleValue,
     viewStorageKey,
   } from "$lib/applications/table-view";
+  import { setColumns } from "$lib/applications/table-columns";
   import ApplicationReview from "$lib/components/organizer/ApplicationReview.svelte";
 
   import DecisionEmailSettings from "$lib/components/organizer/DecisionEmailSettings.svelte";
@@ -72,7 +73,7 @@
     }
   }
 
-  // Questions organizers can add as table columns or CSV answers. File questions are left out.
+  // Questions organizers can add as table columns, which exports include.
   let eventName = $state<string | null>(null);
   let emailDialog = $state<HTMLDialogElement>();
   let emailOpen = $state(false);
@@ -84,7 +85,6 @@
   let recordedTravelRequestsOnly = $state(false);
   let confirmationWindowDays = $state<number | null>(null);
   let timeZone = $state("America/New_York");
-  let chosen = $state<string[]>([]);
   let view = $state<TableView>(emptyView());
   let viewSaving = $state(false);
   let viewError = $state<string | null>(null);
@@ -92,9 +92,9 @@
   $effect(() => {
     const current = slug;
     const initialLoad = load(current);
-    chosen = [];
     questions = [];
     search = "";
+    columnSearch = "";
     eventName = null;
     emailDialog?.close();
     questionsError = null;
@@ -125,7 +125,7 @@
         timeZone = data.settings.time_zone ?? "America/New_York";
         questions = (data.settings.application_schema.sections ?? [])
           .flatMap((section) => section.rows.flat())
-          .filter((field) => field.type !== "file" && field.type !== "display_text");
+          .filter((field) => field.type !== "display_text");
 
         try {
           view = restoreView(localStorage.getItem(viewStorageKey(current)), questions, applications ?? []);
@@ -205,15 +205,15 @@
   }
 
   function toggleColumn(question: Question) {
-    if (!view.columns.includes(question.id)) {
-      view.columns.push(question.id);
-      return;
-    }
-
-    view.columns = view.columns.filter((id) => id !== question.id);
-    delete view.filters[question.id];
-    if (view.sort?.column === `field:${question.id}`) view.sort = null;
+    view = setColumns(view, [question.id], !view.columns.includes(question.id));
   }
+
+  let columnSearch = $state("");
+  const columnMatches = $derived.by(() => {
+    const query = columnSearch.trim().toLowerCase();
+    return questions.filter((question) => plainPrompt(question.label).toLowerCase().includes(query));
+  });
+  const matchesShown = $derived(columnMatches.filter((question) => view.columns.includes(question.id)).length);
 
   function setFilter(id: string, filter: FieldFilter | null) {
     if (filter) view.filters[id] = filter;
@@ -256,22 +256,20 @@
   let exporting = $state(false);
   let exportError = $state<string | null>(null);
 
-  // The CSV can limit rows to one status but can't apply the table's other filters.
-  const exportStatus = $derived(view.statuses?.length === 1 ? view.statuses[0] : null);
-  const exportMatchesTable = $derived(
-    searchQuery === "" && !fieldFiltered && view.decisions === null && (view.statuses === null || exportStatus !== null),
-  );
+  const fileColumns = $derived(columns.filter((question) => question.type === "file"));
 
-  async function exportCsv() {
+  // Exports the rows the table shows, in its order, with its answer columns.
+  async function exportTable() {
     exporting = true;
     exportError = null;
+    const archive = fileColumns.length > 0;
 
     try {
       const { data, error, response } = await api.POST("/api/hackathons/{slug}/applications/export", {
         params: { path: { slug } },
         body: {
-          fields: questions.map((field) => field.id).filter((id) => chosen.includes(id)),
-          status: exportStatus,
+          fields: columns.map((question) => question.id),
+          user_ids: visible.map((application) => application.user_id),
         },
         parseAs: "blob",
       });
@@ -279,11 +277,11 @@
       if (data) {
         const link = document.createElement("a");
         link.href = URL.createObjectURL(data);
-        link.download = `${slug}-applications.csv`;
+        link.download = `${slug}-applications.${archive ? "zip" : "csv"}`;
         link.click();
         setTimeout(() => URL.revokeObjectURL(link.href));
       } else if (response.status === 422) {
-        exportError = "The form changed since this page loaded. Reload and try again.";
+        exportError = "The form or applications changed since this page loaded. Reload and try again.";
       } else {
         exportError =
           response.status === 403
@@ -291,7 +289,9 @@
             : (error?.message ?? "Couldn't export. Try again.");
       }
     } catch {
-      exportError = "Couldn't reach the server. Check your connection and try again.";
+      exportError = archive
+        ? "The download didn't finish. Check your connection and try again."
+        : "Couldn't reach the server. Check your connection and try again.";
     } finally {
       exporting = false;
     }
@@ -466,42 +466,6 @@
   {/if}
 </dialog>
 
-{#if canManage}
-  <details class="export">
-    <summary>Export CSV</summary>
-    <p>
-      Includes name, email and status{exportStatus ? ` for ${exportStatus} applications` : ""}.
-      {#if !exportMatchesTable}
-        The CSV can only filter by one status. Search and column filters don't apply.
-      {/if}
-      Add answers:
-    </p>
-    {#if questions.length > 0}
-      <label class="check select-answers">
-        <input type="checkbox"
-          checked={chosen.length === questions.length}
-          indeterminate={chosen.length > 0 && chosen.length < questions.length}
-          onchange={() => (chosen = chosen.length === questions.length ? [] : questions.map(({ id }) => id))}
-        />
-        Select all answers
-        <span>({chosen.length} of {questions.length})</span>
-      </label>
-    {/if}
-    <div class="export-fields">
-      {#each questions as question (question.id)}
-        <label class="check">
-          <input type="checkbox" value={question.id} bind:group={chosen} />
-          {question.label}
-        </label>
-      {/each}
-    </div>
-    {#if exportError}<p role="alert">{exportError}</p>{/if}
-    <button type="button" disabled={exporting} onclick={exportCsv}>
-      {exporting ? "Exporting..." : "Download CSV"}
-    </button>
-  </details>
-{/if}
-
 {#if questionsError}<p role="alert">{questionsError}</p>{/if}
 {#if viewError}<p role="alert">{viewError}</p>{/if}
 
@@ -551,22 +515,60 @@
       <button type="button" class="secondary" onclick={clearFilters}>Clear filters</button>
     {/if}
     <button type="button" class="secondary" popovertarget="add-column-menu">Answer columns</button>
+    {#if canManage}
+      <button type="button" class="secondary" popovertarget="export-menu">Export</button>
+      <div id="export-menu" class="menu" popover="auto" ontoggle={place}>
+        <p>
+          Downloads the {applicants(visible.length)} shown, in table order, with name, email, status, decision,
+          submission time{columns.length > 0 ? " and the answer columns" : ""}.
+        </p>
+        {#if fileColumns.length > 0}
+          <p>
+            Uploaded files for {fileColumns.map((question) => plainPrompt(question.label)).join(", ")} are included,
+            so the download is a ZIP file with the spreadsheet and a folder of files for each question.
+          </p>
+        {:else}
+          <p>Add a file question as a column to include uploaded files.</p>
+        {/if}
+        {#if exportError}<p role="alert">{exportError}</p>{/if}
+        <button type="button" disabled={exporting || visible.length === 0} onclick={exportTable}>
+          {exporting ? "Exporting..." : fileColumns.length > 0 ? "Download ZIP" : "Download CSV"}
+        </button>
+      </div>
+    {/if}
     <div id="add-column-menu" class="menu" popover="auto" ontoggle={place}>
       {#if questions.length === 0}
         <p>No form questions to add.</p>
       {:else}
         <fieldset>
           <legend>Answer columns</legend>
-          {#each questions as question (question.id)}
-            <label class="check">
+          <input type="search" bind:value={columnSearch} aria-label="Search questions" placeholder="Search questions" />
+          {#if columnMatches.length === 0}
+            <p>No questions match.</p>
+          {:else}
+            <label class="check select-all">
               <input
                 type="checkbox"
-                checked={view.columns.includes(question.id)}
-                onchange={() => toggleColumn(question)}
+                checked={matchesShown === columnMatches.length}
+                indeterminate={matchesShown > 0 && matchesShown < columnMatches.length}
+                onchange={(event) => {
+                  view = setColumns(view, columnMatches.map(({ id }) => id), event.currentTarget.checked);
+                }}
               />
-              {plainPrompt(question.label)}
+              Select all{columnSearch.trim() ? " shown" : ""}
+              <span>({matchesShown} of {columnMatches.length})</span>
             </label>
-          {/each}
+            {#each columnMatches as question (question.id)}
+              <label class="check">
+                <input
+                  type="checkbox"
+                  checked={view.columns.includes(question.id)}
+                  onchange={() => toggleColumn(question)}
+                />
+                {plainPrompt(question.label)}
+              </label>
+            {/each}
+          {/if}
         </fieldset>
       {/if}
     </div>
@@ -854,23 +856,6 @@
 </dialog>
 
 <style>
-  .export-fields {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
-    gap: 0.25rem 1rem;
-    max-height: 14rem;
-    overflow: auto;
-  }
-
-  .select-answers {
-    font-weight: 600;
-    margin-block: 0.75rem;
-  }
-
-  .select-answers span {
-    font-weight: 400;
-  }
-
   .applications-heading {
     display: flex;
     flex-wrap: wrap;
@@ -895,22 +880,6 @@
 
   .email-close {
     float: right;
-  }
-
-  .export {
-    margin: 0 0 1.5rem;
-    padding: 1rem 1.5rem;
-    border-radius: var(--radius-lg);
-    background: var(--card);
-  }
-
-  summary {
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .export button {
-    margin-top: 1rem;
   }
 
   .check {
@@ -1183,6 +1152,19 @@
   .menu label {
     overflow-wrap: anywhere;
     margin-top: 0;
+  }
+
+  .menu p {
+    margin-top: 0;
+  }
+
+  .select-all {
+    font-weight: 600;
+  }
+
+  .select-all span {
+    font-weight: 400;
+    color: var(--text-muted);
   }
 
   .menu > button,

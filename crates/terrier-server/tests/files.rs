@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 const PDF: &[u8] = b"%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Kids[]/Count 0>> endobj\ntrailer <</Root 1 0 R>>\n%%EOF\n";
 const SCRIPT_PDF: &[u8] = b"%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R/OpenAction<</S/JavaScript/JS(app.alert(1))>>>> endobj\n2 0 obj <</Type/Pages/Kids[]/Count 0>> endobj\ntrailer <</Root 1 0 R>>\n%%EOF\n";
+const SECOND_PDF: &[u8] = b"%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Kids[]/Count 0>> endobj\ntrailer <</Root 1 0 R>>\n%%EOF\n% second\n";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 
 async fn fixture(app: &TestApp, scope: Scope, sql: String) -> anyhow::Result<()> {
@@ -864,5 +865,142 @@ async fn cleanup_removes_only_old_unused_uploads() -> anyhow::Result<()> {
     }
     assert_eq!(app._storage.objects.lock().unwrap().len(), 12);
 
+    app.close().await
+}
+
+async fn export(
+    app: &TestApp,
+    session: &TestSession,
+    slug: &str,
+    body: Value,
+) -> anyhow::Result<axum::response::Response> {
+    app.send(
+        session
+            .authorize(Request::post(format!(
+                "/api/hackathons/{slug}/applications/export"
+            )))
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))?,
+    )
+    .await
+}
+
+fn unzip(bytes: Vec<u8>) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
+    let mut entries = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let mut contents = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut contents)?;
+        entries.push((entry.name()?.into_owned(), contents));
+    }
+    Ok(entries)
+}
+
+#[tokio::test]
+async fn exports_include_files_from_any_file_question() -> anyhow::Result<()> {
+    let app = TestApp::new().await?;
+    let manager = app.login("manager").await?;
+    let first = app.login("first").await?;
+    let second = app.login("second").await?;
+    let id = hackathon(&app, "files-export").await?;
+    let form = json!({"sections": [{"title": "Application", "rows": [
+        [{"id": "school", "label": "School", "type": "text", "required": false}],
+        [{"id": "resume", "label": "Resume", "type": "file", "required": false}],
+        [{"id": "portfolio", "label": "Portfolio", "type": "file", "required": false}]
+    ]}]});
+    fixture(&app, Scope::HackathonExclusive(id), format!(
+        "UPDATE hackathon SET application_schema='{form}',
+            file_fields='{{\"resume\":{{\"types\":[\"application/pdf\"]}},\"portfolio\":{{\"types\":[\"image/png\"]}}}}'
+            WHERE id='{id}';
+         INSERT INTO user_hackathon_role(user_id,hackathon_id,role) VALUES('{user}','{id}','organizer');
+         INSERT INTO organizer(user_id,hackathon_id,capabilities) VALUES('{user}','{id}',ARRAY['application_management']::capability[])",
+        user = manager.user_id
+    )).await?;
+    for (session, files) in [
+        (
+            &first,
+            vec![("resume", "CV.pdf", PDF), ("portfolio", "art.png", PNG)],
+        ),
+        (&second, vec![("resume", "resume.pdf", SECOND_PDF)]),
+    ] {
+        let path = format!(
+            "/api/hackathons/files-export/applications/{}",
+            session.user_id
+        );
+        save(&app, session, &path, json!({"data": {}})).await?;
+        let mut data = json!({"school": "CMU"});
+        for (field, name, contents) in files {
+            let (status, file) = upload(
+                &app,
+                session,
+                "files-export",
+                session.user_id,
+                field,
+                name,
+                contents,
+            )
+            .await?;
+            assert_eq!(status, StatusCode::CREATED, "{file}");
+            data[field] = file["id"].clone();
+        }
+        let (status, _) = save(&app, session, &path, json!({"data": data, "submit": true})).await?;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let body = json!({"fields": ["portfolio", "school", "resume"],
+        "user_ids": [second.user_id, first.user_id]});
+    let response = export(&app, &manager, "files-export", body.clone()).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[CONTENT_TYPE], "application/zip");
+    assert_eq!(
+        response.headers()[CONTENT_DISPOSITION],
+        "attachment; filename=\"files-export-applications.zip\""
+    );
+    let bytes = to_bytes(response.into_body(), 1 << 20).await?.to_vec();
+    let entries = unzip(bytes)?;
+    let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "files-export-applications.csv",
+            "resume/second.pdf",
+            "portfolio/first.png",
+            "resume/first.pdf"
+        ]
+    );
+    let csv = String::from_utf8(entries[0].1.clone())?;
+    let rows: Vec<Vec<&str>> = csv
+        .lines()
+        .map(|line| line.split(',').skip(5).collect())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            vec!["\"Portfolio\"", "\"School\"", "\"Resume\""],
+            vec!["\"\"", "\"CMU\"", "\"resume/second.pdf\""],
+            vec!["\"portfolio/first.png\"", "\"CMU\"", "\"resume/first.pdf\""],
+        ]
+    );
+    assert_eq!(entries[1].1, SECOND_PDF);
+    assert_eq!(entries[2].1, PNG);
+    assert_eq!(entries[3].1, PDF);
+
+    // Files are fetched after the response starts, so a storage failure must abort the download.
+    app._storage.fail.store(true, Ordering::SeqCst);
+    let response = export(&app, &manager, "files-export", body).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(to_bytes(response.into_body(), 1 << 20).await.is_err());
+    app._storage.fail.store(false, Ordering::SeqCst);
+
+    let response = export(
+        &app,
+        &manager,
+        "files-export",
+        json!({"fields": ["school"]}),
+    )
+    .await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[CONTENT_TYPE], "text/csv; charset=utf-8");
     app.close().await
 }

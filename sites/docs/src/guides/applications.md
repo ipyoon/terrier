@@ -106,7 +106,7 @@ The optional `status` filter narrows the list. Results are ordered by submission
 
 ## Review applications in the browser
 
-The organizer applications page loads every submitted application and sorts and filters them in the browser. Use the search box to find an applicant by name or email. Clicking a column heading sorts ascending, then descending, then back to submission order. The filter button beside **Status** shows or hides each status. The **+** button adds current form questions as columns. Choice answers show the label from the submitted form or the text the applicant entered beside an option, and the filter includes historical choices that appear in submissions; each added column's filter button filters by its answers (checkboxes for choices and checkboxes, a range for numbers, and contains-text for everything else) or removes the column. The page saves the columns, filters and sort in the browser's local storage per hackathon, and drops saved columns for questions no longer on the form. The CSV export applies the status filter only when exactly one status is shown.
+The organizer applications page loads every submitted application and sorts and filters them in the browser. Use the search box to find an applicant by name or email. Clicking a column heading sorts ascending, then descending, then back to submission order. The filter button beside **Status** shows or hides each status. **Answer columns** adds current form questions as columns. Search the list to find a question, and use **Select all** to add or remove every question the search shows. Choice answers show the label from the submitted form or the text the applicant entered beside an option, and the filter includes historical choices that appear in submissions; each added column's filter button filters by its answers (checkboxes for choices and checkboxes, a range for numbers, and contains-text for everything else) or removes the column. The page saves the columns, filters and sort in the browser's local storage per hackathon, and drops saved columns for questions no longer on the form. **Export** downloads the rows the table shows, in its order, with its answer columns.
 
 Organizers open `/organizer/hackathons/<slug>/applications/`. Decision and export controls are available to application managers and hackathon admins. The **Decision** filter shows **Released**, **Not released**, and **Undecided**. A preliminary change is **Not released** and shows the earlier published decision in parentheses if there is one. To act on several applicants at once, tick their rows, or the box in the header to select every visible row, then:
 
@@ -216,15 +216,19 @@ After release, the applicant can confirm or decline from the application page. T
 
 ## Export applications
 
-In **Export CSV**, use **Select all answers** to select or clear all available answer columns.
+On the applications page, set up the table first: search, filter, sort and add answer columns. Then choose **Export** and download. The file has the applicants the table shows, in the same order, with the table's answer columns.
 
-`POST /api/hackathons/{slug}/applications/export` downloads submitted applications as CSV. Only application managers and admins may export, and each export is recorded in the audit log with the columns chosen.
+To collect uploaded files, such as resumes for a resume book, add the file question as a column. A file column shows each applicant's filename and can be filtered to **Uploaded** or **No file**. When the table has a file column, the download is a ZIP file. It holds the spreadsheet and one folder per file question, with each file named after the applicant, for example `resume/Ada Lovelace.pdf`. In the spreadsheet, each file cell gives the file's path in the ZIP file, or stays empty when the applicant uploaded nothing. Applicants with the same name get a number after their name.
+
+`POST /api/hackathons/{slug}/applications/export` downloads submitted applications. Only application managers and admins may export, and each export is recorded in the audit log with the number of applicants and the columns chosen.
 
 ```json
-{"fields": ["school", "shirt"], "status": "accepted"}
+{"fields": ["school", "resume"], "user_ids": ["<user UUID>", "<user UUID>"]}
 ```
 
-The CSV always starts with name, email and status. `fields` adds answers to questions on the current form, in the order given; file questions can't be exported. `status` optionally limits the rows. Choice answers show option labels as they read when the applicant submitted, and checkboxes show Yes or No. Cells that a spreadsheet would treat as a formula start with `'`. Unknown or file questions and unknown statuses return 422.
+The CSV always starts with name, email, status, decision (**Released**, **Not released** or **Undecided**) and submission time in the hackathon's time zone. `fields` adds answers to questions on the current form, in the order given. `user_ids` lists the applicants to include, in row order; without it, every submitted application is included, oldest submission first. `status` optionally limits the rows to one status. Choice answers show option labels as they read when the applicant submitted, and checkboxes show Yes or No. Cells that a spreadsheet would treat as a formula start with `'`. Unknown questions, repeated questions or applicants, applicants without a submitted application, and unknown statuses return 422.
+
+When `fields` includes a file question, the response is `application/zip` with the CSV first, then the files. The archive streams while files are read from storage. If storage fails partway, the download stops with an error instead of finishing, so an incomplete archive is never saved as a complete one.
 
 ## Browse the participant directory
 

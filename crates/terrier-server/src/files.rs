@@ -130,15 +130,15 @@ pub fn validate_file_fields(fields: &FileFields, errors: &mut BTreeMap<String, S
 /// An upload recorded on its application. Objects are never overwritten.
 #[derive(Deserialize, Serialize)]
 pub struct Attachment {
-    id: Uuid,
+    pub(crate) id: Uuid,
     field: String,
-    key: String,
-    filename: String,
+    pub(crate) key: String,
+    pub(crate) filename: String,
     content_type: String,
     size: u64,
     uploaded_at: String,
     /// Set once a submitted revision references the file.
-    submitted: bool,
+    pub(crate) submitted: bool,
 }
 
 impl Attachment {

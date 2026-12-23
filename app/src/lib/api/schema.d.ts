@@ -574,12 +574,14 @@ export interface components {
       };
       message: string;
     };
-    /** @description Which submitted applications to export. Name, email and status are always included. */
+    /** @description Which submitted applications and answers to export. Name, email, status, decision and submission time are always included. */
     ExportRequest: {
-      /** @description Question `id`s from the current form, in column order. File questions can't be exported. */
+      /** @description Question `id`s from the current form, in column order. Including a file question returns a ZIP archive with the CSV and each applicant's uploaded file for that question. */
       fields?: string[];
       /** @description Only applications with this status: `pending`, `accepted`, `rejected`, `waitlisted` or `withdrawn`. */
       status?: string | null;
+      /** @description Applicants' user IDs in row order, such as the rows shown in a filtered table. Omit to export every submitted application, oldest submission first. */
+      user_ids?: string[] | null;
     };
     Field: {
       /**
@@ -1346,7 +1348,7 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Submitted applications as CSV, oldest submission first */
+      /** @description Submitted applications as CSV, or a ZIP archive with the CSV and uploaded files when `fields` includes a file question */
       200: {
         headers: {
           [name: string]: unknown;

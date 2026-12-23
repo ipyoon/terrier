@@ -56,6 +56,7 @@ const choiceTypes = new Set<Question["type"]>([
   "dropdown",
   "multi_choice",
   "checkbox",
+  "file",
 ]);
 
 export function filterKind(type: Question["type"]): FieldFilter["kind"] {

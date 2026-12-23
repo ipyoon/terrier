@@ -1,17 +1,23 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use anyhow::Context;
+use async_zip::{Compression, ZipEntryBuilder, tokio::write::ZipFileWriter};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
+    body::Body,
     extract::rejection::JsonRejection,
     http::header::{CONTENT_DISPOSITION, CONTENT_TYPE},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::post,
 };
+use futures_util::StreamExt;
 use sea_orm::{
     ActiveEnum, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
 };
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::io::DuplexStream;
+use tokio_util::io::ReaderStream;
 use utoipa::{OpenApi, ToSchema};
 use uuid::Uuid;
 
@@ -21,10 +27,12 @@ use crate::{
     },
     audit::{Audit, Scope},
     auth::policy::{ApplicationAccess, Auth, ExportApplications},
-    entities::{application, audit_event, sea_orm_active_enums as db_enum},
+    entities::{application, audit_event, sea_orm_active_enums as db_enum, user},
     error::ApiError,
+    files::Attachment,
     forms::{Field, FieldType, Form},
     state::AppState,
+    storage::Storage,
 };
 
 #[derive(OpenApi)]
@@ -38,23 +46,33 @@ pub fn routes() -> Router<AppState> {
     )
 }
 
-/// Which submitted applications to export. Name, email and status are always included.
+/// Which submitted applications and answers to export. Name, email, status, decision and submission time are always included.
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct ExportRequest {
-    /// Question `id`s from the current form, in column order. File questions can't be exported.
+    /// Question `id`s from the current form, in column order. Including a file question returns a ZIP archive with the CSV and each applicant's uploaded file for that question.
     #[serde(default)]
     fields: Vec<String>,
+    /// Applicants' user IDs in row order, such as the rows shown in a filtered table. Omit to export every submitted application, oldest submission first.
+    #[serde(default)]
+    #[schema(value_type = Option<Vec<String>>)]
+    user_ids: Option<Vec<Uuid>>,
     /// Only applications with this status: `pending`, `accepted`, `rejected`, `waitlisted` or `withdrawn`.
     #[serde(default)]
     status: Option<String>,
+}
+
+/// An uploaded file and its path in the exported archive.
+struct ArchiveFile {
+    path: String,
+    key: String,
 }
 
 #[utoipa::path(post, path = "/api/hackathons/{slug}/applications/export", tag = "applications",
     params(("slug" = String, Path, description = "Hackathon slug")),
     request_body = ExportRequest,
     responses((status = 200, content_type = "text/csv", body = String,
-            description = "Submitted applications as CSV, oldest submission first"),
+            description = "Submitted applications as CSV, or a ZIP archive with the CSV and uploaded files when `fields` includes a file question"),
         (status = 400, body = crate::error::ErrorResponse),
         (status = 401, body = crate::error::ErrorResponse),
         (status = 403, body = crate::error::ErrorResponse),
@@ -64,8 +82,9 @@ struct ExportRequest {
 async fn export_applications(
     auth: Auth<ExportApplications>,
     audit: Audit,
+    Extension(storage): Extension<Storage>,
     input: Result<Json<ExportRequest>, JsonRejection>,
-) -> Result<impl IntoResponse, ApiError> {
+) -> Result<Response, ApiError> {
     let Json(input) =
         input.map_err(|_error| ApiError::BadRequest("Invalid JSON request.".into()))?;
     let hackathon = auth.data;
@@ -84,7 +103,6 @@ async fn export_applications(
             .find(|field| field.id == *id);
         let message = match question {
             None => "This question isn't on the form.",
-            Some(field) if field.kind == FieldType::File => "File questions can't be exported.",
             Some(field) if columns.iter().any(|column| column.id == field.id) => {
                 "This question is already included."
             }
@@ -94,6 +112,17 @@ async fn export_applications(
             }
         };
         errors.insert(format!("fields[{index}]"), message.into());
+    }
+    if let Some(user_ids) = &input.user_ids {
+        let mut seen = HashSet::new();
+        for (index, id) in user_ids.iter().enumerate() {
+            if !seen.insert(id) {
+                errors.insert(
+                    format!("user_ids[{index}]"),
+                    "This applicant is already included.".into(),
+                );
+            }
+        }
     }
     let status = match input.status.as_deref() {
         None => None,
@@ -108,34 +137,46 @@ async fn export_applications(
     if !errors.is_empty() {
         return Err(ApiError::Validation(errors));
     }
+    let with_files = columns.iter().any(|column| column.kind == FieldType::File);
+    let zone = jiff::tz::TimeZone::get(&hackathon.time_zone)
+        .with_context(|| format!("hackathon {} has an unknown time zone", hackathon.id))
+        .map_err(ApiError::Internal)?;
 
-    let reason = format!(
-        "Exported applicants as CSV with columns: name, email, status{}",
-        columns
-            .iter()
-            .map(|column| format!(", {}", column.id))
-            .collect::<String>()
-    );
     let hackathon_id = hackathon.id;
+    let user_ids = input.user_ids;
+    let column_ids: String = columns
+        .iter()
+        .map(|column| format!(", {}", column.id))
+        .collect();
     let (rows, forms) = audit
-        .write(Scope::Hackathon(hackathon_id), Some(&reason), |db| {
+        .write(Scope::Hackathon(hackathon_id), None, |db| {
             Box::pin(async move {
-                db.execute_raw(statement(
-                    "INSERT INTO audit_event(id,hackathon_id,actor_user_id,action,resource_type,resource_key,reason)
-                        VALUES(gen_random_uuid(),$1,current_setting('terrier.actor_user_id')::uuid,'accessed',
-                            'hackathon',jsonb_build_object('id',$1::uuid),current_setting('terrier.audit_reason'))",
-                    [hackathon_id.into()],
-                ))
-                .await?;
                 let mut query = applications_in(hackathon_id, ApplicationAccess::Manager);
+                if let Some(user_ids) = &user_ids {
+                    query = query.filter(application::Column::UserId.is_in(user_ids.clone()));
+                }
                 if let Some(status) = status {
                     query = query.filter(reviewer_status_filter(status));
                 }
-                let rows = with_applicant(query)
+                let mut rows = with_applicant(query)
                     .order_by_asc(application::Column::SubmittedAt)
                     .order_by_asc(application::Column::Id)
                     .all(db)
                     .await?;
+                if let Some(user_ids) = &user_ids {
+                    rows = in_requested_order(rows, user_ids)?;
+                }
+                let reason = format!(
+                    "Exported {} applicants with columns: name, email, status, decision, submitted{column_ids}",
+                    rows.len(),
+                );
+                db.execute_raw(statement(
+                    "INSERT INTO audit_event(id,hackathon_id,actor_user_id,action,resource_type,resource_key,reason)
+                        VALUES(gen_random_uuid(),$1,current_setting('terrier.actor_user_id')::uuid,'accessed',
+                            'hackathon',jsonb_build_object('id',$1::uuid),$2)",
+                    [hackathon_id.into(), reason.into()],
+                ))
+                .await?;
                 let forms: HashMap<Uuid, Form> = audit_event::Entity::find()
                     .filter(
                         audit_event::Column::Id
@@ -157,18 +198,43 @@ async fn export_applications(
 
     // A byte order mark lets spreadsheet apps detect UTF-8 names.
     let mut csv = String::from("\u{feff}");
-    let header = ["Name", "Email", "Status"]
+    let header = ["Name", "Email", "Status", "Decision", "Submitted"]
         .into_iter()
         .chain(columns.iter().map(|column| column.label.as_str()));
     push_row(&mut csv, header);
+    let mut files = Vec::new();
+    let mut paths = HashSet::new();
     for (model, applicant) in rows {
         let applicant = applicant.ok_or_else(|| {
             ApiError::Internal(anyhow::anyhow!("application {} has no user", model.id))
         })?;
         let status = model
             .preliminary_status
-            .or(model.status)
-            .map(|status| status.to_value())
+            .as_ref()
+            .or(model.status.as_ref())
+            .map(ActiveEnum::to_value)
+            .unwrap_or_default();
+        let decision = if model.preliminary_status.is_some() {
+            "Not released"
+        } else if model.decision_released_at.is_some() {
+            "Released"
+        } else {
+            "Undecided"
+        };
+        let submitted = model
+            .submitted_at
+            .map(|at| {
+                let timestamp: jiff::Timestamp = at.to_rfc3339().parse()?;
+                Ok::<_, jiff::Error>(
+                    timestamp
+                        .to_zoned(zone.clone())
+                        .strftime("%Y-%m-%d %H:%M")
+                        .to_string(),
+                )
+            })
+            .transpose()
+            .context("format submission time")
+            .map_err(ApiError::Internal)?
             .unwrap_or_default();
         let form = model
             .submitted_audit_id
@@ -179,33 +245,215 @@ async fn export_applications(
                     model.id
                 ))
             })?;
-        let answers: Vec<String> = columns
-            .iter()
-            .map(|column| answer_text(submitted_field(form, column), model.data.get(&column.id)))
-            .collect();
+        let attachments = if with_files {
+            Attachment::list(&model)?
+        } else {
+            Vec::new()
+        };
+        let mut answers = Vec::new();
+        for column in &columns {
+            let field = submitted_field(form, column);
+            let answer = model.data.get(&column.id);
+            if field.kind != FieldType::File {
+                answers.push(answer_text(field, answer));
+                continue;
+            }
+            let id = match answer {
+                None | Some(Value::Null) => {
+                    answers.push(String::new());
+                    continue;
+                }
+                Some(Value::String(id)) => id,
+                Some(other) => {
+                    return Err(ApiError::Internal(anyhow::anyhow!(
+                        "application {} answers file question {} with {other}",
+                        model.id,
+                        column.id
+                    )));
+                }
+            };
+            let attachment = attachments
+                .iter()
+                .find(|attachment| attachment.submitted && attachment.id.to_string() == *id)
+                .ok_or_else(|| {
+                    ApiError::Internal(anyhow::anyhow!(
+                        "application {} answers {} with missing upload {id}",
+                        model.id,
+                        column.id
+                    ))
+                })?;
+            let path = archive_path(
+                &mut paths,
+                &column.id,
+                &applicant.display_name,
+                &attachment.filename,
+            );
+            answers.push(path.clone());
+            files.push(ArchiveFile {
+                path,
+                key: attachment.key.clone(),
+            });
+        }
         let row = [
             applicant.display_name.as_str(),
             applicant.email.as_str(),
             status.as_str(),
+            decision,
+            submitted.as_str(),
         ]
         .into_iter()
         .chain(answers.iter().map(String::as_str));
         push_row(&mut csv, row);
     }
 
+    let name = format!("{}-applications", hackathon.slug);
+    if !with_files {
+        return Ok((
+            [
+                (CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
+                (
+                    CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{name}.csv\""),
+                ),
+            ],
+            csv,
+        )
+            .into_response());
+    }
+
+    // Streaming keeps large archives out of memory and lets the download outlast the request timeout.
+    let (writer, reader) = tokio::io::duplex(64 * 1024);
+    let task = tokio::spawn(write_archive(
+        writer,
+        format!("{name}.csv"),
+        csv,
+        files,
+        storage,
+    ));
+    // A failed archive must end the download with an error, not a truncated file that looks complete.
+    let outcome = futures_util::stream::once(async move {
+        let error = match task.await {
+            Ok(Ok(())) => return None,
+            Ok(Err(error)) => error,
+            Err(error) => error.into(),
+        };
+        tracing::error!(hackathon = %hackathon_id, "application export failed: {error:#}");
+        Some(Err(std::io::Error::other("application export failed")))
+    })
+    .filter_map(std::future::ready);
     Ok((
         [
-            (CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
+            (CONTENT_TYPE, "application/zip".to_owned()),
             (
                 CONTENT_DISPOSITION,
-                format!(
-                    "attachment; filename=\"{}-applications.csv\"",
-                    hackathon.slug
-                ),
+                format!("attachment; filename=\"{name}.zip\""),
             ),
         ],
-        csv,
-    ))
+        Body::from_stream(ReaderStream::new(reader).chain(outcome)),
+    )
+        .into_response())
+}
+
+/// Orders rows as requested. Every requested applicant must have a submitted application.
+fn in_requested_order(
+    rows: Vec<(application::Model, Option<user::Model>)>,
+    user_ids: &[Uuid],
+) -> Result<Vec<(application::Model, Option<user::Model>)>, ApiError> {
+    let mut by_user: HashMap<Uuid, _> = rows.into_iter().map(|row| (row.0.user_id, row)).collect();
+    let mut errors = BTreeMap::new();
+    let mut ordered = Vec::with_capacity(user_ids.len());
+    for (index, id) in user_ids.iter().enumerate() {
+        match by_user.remove(id) {
+            Some(row) => ordered.push(row),
+            None => {
+                errors.insert(
+                    format!("user_ids[{index}]"),
+                    "This applicant has no submitted application.".into(),
+                );
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(ApiError::Validation(errors));
+    }
+    Ok(ordered)
+}
+
+async fn write_archive(
+    writer: DuplexStream,
+    csv_name: String,
+    csv: String,
+    files: Vec<ArchiveFile>,
+    storage: Storage,
+) -> anyhow::Result<()> {
+    let mut archive = ZipFileWriter::with_tokio(writer);
+    archive
+        .write_entry_whole(
+            ZipEntryBuilder::new(csv_name.into(), Compression::Stored),
+            csv.as_bytes(),
+        )
+        .await
+        .context("write CSV to archive")?;
+    // Fetch a few files ahead so storage latency doesn't stall the download.
+    let mut contents = futures_util::stream::iter(files)
+        .map(|file| {
+            let storage = storage.clone();
+            async move { Ok::<_, anyhow::Error>((storage.get(&file.key).await?, file.path)) }
+        })
+        .buffered(4);
+    while let Some(file) = contents.next().await {
+        let (body, path) = file?;
+        archive
+            .write_entry_whole(
+                ZipEntryBuilder::new(path.clone().into(), Compression::Stored),
+                &body,
+            )
+            .await
+            .with_context(|| format!("write {path} to archive"))?;
+    }
+    archive.close().await.context("finish archive")?;
+    Ok(())
+}
+
+/// A unique path in the archive: the question's folder, then the applicant's name and the upload's extension.
+fn archive_path(
+    taken: &mut HashSet<String>,
+    question: &str,
+    applicant: &str,
+    filename: &str,
+) -> String {
+    let mut name: String = applicant
+        .chars()
+        .map(|char| {
+            if char.is_alphanumeric() || " -_.,'()".contains(char) {
+                char
+            } else {
+                '_'
+            }
+        })
+        .take(100)
+        .collect();
+    name = name.trim_matches([' ', '.']).to_owned();
+    if name.is_empty() {
+        name = "Applicant".into();
+    }
+    let extension = filename
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .filter(|extension| {
+            (1..=10).contains(&extension.len())
+                && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+        .map(|extension| format!(".{extension}"))
+        .unwrap_or_default();
+    let mut path = format!("{question}/{name}{extension}");
+    let mut copy = 1;
+    // Compare without case, since common file systems ignore it.
+    while !taken.insert(path.to_lowercase()) {
+        copy += 1;
+        path = format!("{question}/{name} ({copy}){extension}");
+    }
+    path
 }
 
 /// Writes a quoted CSV row. Cells that spreadsheets would run as formulas are prefixed with `'`.
@@ -265,8 +513,26 @@ fn answer_text(field: &Field, answer: Option<&Value>) -> String {
 mod tests {
     use serde_json::json;
 
-    use super::{answer_text, push_row, submitted_field};
+    use std::collections::HashSet;
+
+    use super::{answer_text, archive_path, push_row, submitted_field};
     use crate::forms::{Field, Form};
+
+    #[test]
+    fn archive_paths_are_safe_and_unique() {
+        let mut taken = HashSet::new();
+        let mut path = |applicant: &str, filename: &str| {
+            archive_path(&mut taken, "resume", applicant, filename)
+        };
+        assert_eq!(path("Ada Lovelace", "CV.PDF"), "resume/Ada Lovelace.pdf");
+        assert_eq!(
+            path("ada lovelace", "cv.pdf"),
+            "resume/ada lovelace (2).pdf"
+        );
+        assert_eq!(path("../a/b", "notes"), "resume/_a_b");
+        assert_eq!(path(" . ", "x.tar.gz"), "resume/Applicant.gz");
+        assert_eq!(path("José", "x.p d f"), "resume/José");
+    }
 
     #[test]
     fn cells_are_quoted_and_formulas_are_neutralized() {

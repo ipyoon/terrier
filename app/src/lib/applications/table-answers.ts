@@ -6,6 +6,12 @@ type Answer = components["schemas"]["Answer"];
 
 /** The values a `choices` filter offers for the question, with their labels. */
 export function choiceValues(question: Question, applications: Application[] = []) {
+  if (question.type === "file") {
+    return [
+      { value: "uploaded", label: "Uploaded" },
+      { value: "", label: "No file" },
+    ];
+  }
   if (question.type === "checkbox") {
     return [
       { value: "true", label: "Yes" },
@@ -32,6 +38,8 @@ export function choiceValues(question: Question, applications: Application[] = [
 // An unchecked checkbox may be stored as false or left out, so both read as "false".
 export function answerValues(question: Question, answer: Answer | undefined) {
   if (question.type === "checkbox") return [answer === true ? "true" : "false"];
+  if (question.type === "file")
+    return [typeof answer === "string" && answer !== "" ? "uploaded" : ""];
   if (Array.isArray(answer)) return answer.length > 0 ? answer : [""];
   if (typeof answer === "string") return [answer];
   return [""];
@@ -62,6 +70,9 @@ export function displayAnswer(
 
 export function displayApplicationAnswer(question: Question, application: Application) {
   const id = question.id;
+  if (question.type === "file") {
+    return application.files.find((file) => file.id === application.data[id])?.filename ?? "";
+  }
   return displayAnswer(
     question,
     application.data[id],
