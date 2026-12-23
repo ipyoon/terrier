@@ -20,13 +20,14 @@ Terrier is a hackathon management platform. These instructions apply throughout 
 
 Use `collar dev shell` from the root, or `collar dev run -- <command>` for noninteractive commands. See [dev shell setup](CONTRIBUTING.md#dev-shell) for installing Lix. Declare tools in `flake.nix`. Shell entry installs Deno dependencies and syncs SvelteKit. Use `collar dev up` when configured services (PostgreSQL, Valkey, Garage) are needed and `collar dev down` to stop them.
 
-Run component commands through `collar dev run -- <command>` from the indicated directory, or inside `collar dev shell`. Collar wrappers manage their own development shell:
+Run component commands inside `collar dev shell` from the indicated directory, or through `collar dev run`. `collar dev run` always starts at the repository root, so use `collar dev run -- bash -c 'cd app && deno task check'` for `app` commands. Collar wrappers manage their own development shell:
 
 | Purpose | Directory | Command |
 | -- | -- | -- |
 | API server | root | `cargo run -p terrier-server` |
 | Focused Rust tests | root | `cargo test -p <package> [test_filter]` |
-| Workspace tests/lints | root | `cargo test --workspace`; `cargo clippy --workspace --all-targets` |
+| Workspace tests/lints | root | `cargo test --workspace` (integration tests need PostgreSQL from `collar dev up`); `cargo clippy --workspace --all-targets` |
+| Frontend tests | `app` | `deno test -A src/lib` |
 | Frontend dev/check/build | `app` | `deno task dev`; `deno task check`; `deno task build` |
 | Frontend lint | `app` | `deno task lint` |
 | Docs preview | root | `docs` |
