@@ -73,6 +73,14 @@
     ),
   );
 
+  // The server reports a passed deadline as expired; the clock check also covers a page left open past it.
+  const offerExpired = $derived(
+    application?.attendance_status === "expired" ||
+      (application?.attendance_status === "pending" &&
+        typeof application.confirmation_deadline === "string" &&
+        Date.parse(application.confirmation_deadline) <= (editor?.now ?? Date.now())),
+  );
+
   const pill = $derived.by(() => {
     switch (status) {
       case null:
@@ -84,6 +92,7 @@
       case "accepted":
         if (application?.attendance_status === "confirmed") return { label: "Attendance confirmed", kind: "success" };
         if (application?.attendance_status === "declined") return { label: "Offer declined", kind: "neutral" };
+        if (offerExpired) return { label: "Offer expired", kind: "neutral" };
         return { label: "Accepted", kind: "success" };
       case "waitlisted":
         return { label: "Waitlisted", kind: "" };
@@ -385,8 +394,8 @@
         {:else if application.status === "pending"}
           <p>Submitted {date(application.submitted_at)}.</p>
           {#if editor?.editable}<p>You can edit and resubmit before applications close.</p>{/if}
-        {:else if application.status === "accepted" && application.attendance_status === "pending"}
-          {#if application.confirmation_deadline && Date.parse(application.confirmation_deadline) <= (editor?.now ?? Date.now())}
+        {:else if application.status === "accepted" && (application.attendance_status === "pending" || application.attendance_status === "expired")}
+          {#if offerExpired}
             <p>The attendance confirmation deadline has passed.</p>
           {:else if !editor?.signedOut}
             <p>{application.confirmation_deadline

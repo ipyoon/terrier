@@ -972,7 +972,7 @@ async fn exports_include_files_from_any_file_question() -> anyhow::Result<()> {
     let csv = String::from_utf8(entries[0].1.clone())?;
     let rows: Vec<Vec<&str>> = csv
         .lines()
-        .map(|line| line.split(',').skip(5).collect())
+        .map(|line| line.split(',').skip(6).collect())
         .collect();
     assert_eq!(
         rows,

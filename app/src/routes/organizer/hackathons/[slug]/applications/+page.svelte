@@ -13,6 +13,8 @@
   import { plainPrompt } from "$lib/forms/formatted-text";
   import {
     applyView,
+    attendanceStatus,
+    attendanceStatuses,
     choiceValues,
     displayApplicationAnswer,
     decisionState,
@@ -23,14 +25,12 @@
     isFilterActive,
     nextSort,
     type Question,
-    restoreView,
-    serializeView,
     type SortColumn,
     statuses,
     type TableView,
     toggleValue,
-    viewStorageKey,
   } from "$lib/applications/table-view";
+  import { restoreView, serializeView, viewStorageKey } from "$lib/applications/table-view-storage";
   import { setColumns } from "$lib/applications/table-columns";
   import ApplicationReview from "$lib/components/organizer/ApplicationReview.svelte";
 
@@ -237,6 +237,7 @@
     search = "";
     view.statuses = null;
     view.decisions = null;
+    view.attendance = null;
     view.filters = {};
   }
 
@@ -511,7 +512,7 @@
     <input class="application-search" type="search" bind:value={search}
       aria-label="Search applicants by name or email" placeholder="Search name or email" />
     <span role="status">Showing {visible.length} of {applications.length} applications.</span>
-    {#if view.statuses !== null || view.decisions !== null || fieldFiltered || searchQuery !== ""}
+    {#if view.statuses !== null || view.decisions !== null || view.attendance !== null || fieldFiltered || searchQuery !== ""}
       <button type="button" class="secondary" onclick={clearFilters}>Clear filters</button>
     {/if}
     <button type="button" class="secondary" popovertarget="add-column-menu">Answer columns</button>
@@ -520,7 +521,7 @@
       <div id="export-menu" class="menu" popover="auto" ontoggle={place}>
         <p>
           Downloads the {applicants(visible.length)} shown, in table order, with name, email, status, decision,
-          submission time{columns.length > 0 ? " and the answer columns" : ""}.
+          attendance, submission time{columns.length > 0 ? " and the answer columns" : ""}.
         </p>
         {#if fileColumns.length > 0}
           <p>
@@ -649,6 +650,28 @@
                 onclick={() => (view.decisions = null)}>Show all</button>
             </div>
           </th>
+          <th scope="col" aria-sort={ariaSort("attendance")}>
+            <div class="heading">
+              {@render sortButton("attendance", "Attendance")}
+              {@render menuButton("attendance-menu", "Attendance", view.attendance !== null)}
+            </div>
+            <div id="attendance-menu" class="menu" popover="auto" ontoggle={place}>
+              <fieldset>
+                <legend>Show attendance</legend>
+                {#each attendanceStatuses as option (option)}
+                  <label class="check">
+                    <input type="checkbox"
+                      checked={view.attendance?.includes(option) ?? true}
+                      onchange={() => (view.attendance = toggleValue(view.attendance, option, attendanceStatuses))}
+                    />
+                    {option === "" ? "No offer" : capitalize(option)}
+                  </label>
+                {/each}
+              </fieldset>
+              <button type="button" class="secondary" disabled={view.attendance === null}
+                onclick={() => (view.attendance = null)}>Show all</button>
+            </div>
+          </th>
           <th scope="col" aria-sort={ariaSort("submitted")}>{@render sortButton("submitted", "Submitted")}</th>
           {#each columns as question, index (question.id)}
             {@const filter = view.filters[question.id]}
@@ -743,6 +766,7 @@
                 {decisionState(application)}
               {/if}
             </td>
+            <td class="status">{attendanceStatus(application)}</td>
             <td>{application.submitted_at ? formatTime(application.submitted_at) : ""}</td>
             {#each columns as question (question.id)}
               <td class="answer">{displayApplicationAnswer(question, application)}</td>
@@ -750,7 +774,7 @@
           </tr>
         {:else}
           <tr>
-            <td colspan={(canManage ? 6 : 5) + columns.length}>No applications match these filters.</td>
+            <td colspan={(canManage ? 7 : 6) + columns.length}>No applications match these filters.</td>
           </tr>
         {/each}
       </tbody>

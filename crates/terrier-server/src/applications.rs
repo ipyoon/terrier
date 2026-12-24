@@ -153,16 +153,48 @@ impl From<&user::Model> for ApplicantIdentity {
     }
 }
 
+/// A pending offer stays pending in storage after its confirmation deadline, but it can no longer be answered.
+pub(crate) fn attendance_status(
+    model: &application::Model,
+    now: DateTimeWithTimeZone,
+) -> Option<db_enum::AttendanceStatus> {
+    let expired = model.attendance_status == Some(db_enum::AttendanceStatus::Pending)
+        && model
+            .confirmation_deadline
+            .is_some_and(|deadline| deadline <= now);
+    if expired {
+        Some(db_enum::AttendanceStatus::Expired)
+    } else {
+        model.attendance_status.clone()
+    }
+}
+
+/// The database clock, which deadline checks use.
+pub(crate) async fn database_now(
+    db: &impl ConnectionTrait,
+) -> Result<DateTimeWithTimeZone, ApiError> {
+    let query = sea_orm::sea_query::Query::select()
+        .expr_as(Expr::cust("statement_timestamp()"), "now")
+        .to_owned();
+    let row = db
+        .query_one_raw(db.get_database_backend().build(&query))
+        .await?
+        .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("database returned no time")))?;
+    Ok(row.try_get("", "now")?)
+}
+
 impl Application {
     fn view(
         model: application::Model,
         applicant: &user::Model,
         access: ApplicationAccess,
+        now: DateTimeWithTimeZone,
     ) -> Result<Self, ApiError> {
         let preliminary = (access == ApplicationAccess::Manager)
             .then_some(model.preliminary_status.as_ref())
             .flatten();
         let status = preliminary.or(model.status.as_ref());
+        let attendance_status = attendance_status(&model, now).map(|status| status.to_value());
         Ok(Self {
             files: visible_files(&model, access)?,
             travel_reimbursement: None,
@@ -177,7 +209,7 @@ impl Application {
             draft_data: (access == ApplicationAccess::Owner).then_some(model.draft_data),
             edits_locked: None,
             submitted_at: model.submitted_at.map(|at| at.to_rfc3339()),
-            attendance_status: model.attendance_status.map(|status| status.to_value()),
+            attendance_status,
             confirmation_deadline: model.confirmation_deadline.map(|at| at.to_rfc3339()),
             decision_released_at: model.decision_released_at.map(|at| at.to_rfc3339()),
             version: model.version,
@@ -329,6 +361,7 @@ async fn list_views(
         .into_iter()
         .collect();
 
+    let now = database_now(db).await?;
     let applications = applications
         .into_iter()
         .map(|model| {
@@ -336,7 +369,7 @@ async fn list_views(
                 .get(&model.user_id)
                 .ok_or_else(|| missing_applicant(model.user_id))?;
             let audit_id = model.submitted_audit_id;
-            let mut view = Application::view(model, applicant, access)?;
+            let mut view = Application::view(model, applicant, access, now)?;
             if let Some(audit_id) = audit_id {
                 let snapshot = snapshots.get(&audit_id).cloned().flatten();
                 let form = submitted_form(audit_id, snapshot)?;
@@ -496,7 +529,12 @@ async fn read_application(
     } else {
         None
     };
-    let mut application = Application::view(model, &applicant, target.access)?;
+    let mut application = Application::view(
+        model,
+        &applicant,
+        target.access,
+        database_now(&state.db).await?,
+    )?;
     application.travel_reimbursement = travel;
     application.edits_locked = edits_locked.then_some(true);
     Ok(Json(ApplicationDetail {
@@ -534,6 +572,7 @@ async fn save_application(
     auth: Auth<OwnApplication>,
     user: CurrentUser,
     audit: Audit,
+    State(state): State<AppState>,
     input: Result<Json<SaveApplication>, JsonRejection>,
 ) -> Result<Json<Application>, ApiError> {
     let Json(input) =
@@ -567,6 +606,7 @@ async fn save_application(
         saved,
         user.user(),
         ApplicationAccess::Owner,
+        database_now(&state.db).await?,
     )?))
 }
 
@@ -590,6 +630,7 @@ async fn withdraw_application(
     auth: Auth<OwnApplication>,
     user: CurrentUser,
     audit: Audit,
+    State(state): State<AppState>,
     input: Result<Json<WithdrawApplication>, JsonRejection>,
 ) -> Result<Json<Application>, ApiError> {
     let Json(input) =
@@ -626,6 +667,7 @@ async fn withdraw_application(
         saved,
         user.user(),
         ApplicationAccess::Owner,
+        database_now(&state.db).await?,
     )?))
 }
 
@@ -652,6 +694,7 @@ async fn respond_to_offer(
     auth: Auth<OwnApplication>,
     user: CurrentUser,
     audit: Audit,
+    State(state): State<AppState>,
     input: Result<Json<AttendanceResponse>, JsonRejection>,
 ) -> Result<Json<Application>, ApiError> {
     use db_enum::{ApplicationStatus, AttendanceStatus};
@@ -691,10 +734,7 @@ async fn respond_to_offer(
             ));
         }
         let rules = confirmation_rules(db, applicant.hackathon_id).await?;
-        if current
-            .confirmation_deadline
-            .is_some_and(|deadline| deadline <= rules.now)
-        {
+        if attendance_status(&current, rules.now) == Some(AttendanceStatus::Expired) {
             return Err(ApiError::Conflict(
                 "The attendance confirmation deadline has passed.".into(),
             ));
@@ -707,7 +747,12 @@ async fn respond_to_offer(
         Ok((change.update(db).await?, travel))
     })
     .await?;
-    let mut application = Application::view(saved, user.user(), ApplicationAccess::Owner)?;
+    let mut application = Application::view(
+        saved,
+        user.user(),
+        ApplicationAccess::Owner,
+        database_now(&state.db).await?,
+    )?;
     application.travel_reimbursement = travel;
     Ok(Json(application))
 }
@@ -1028,6 +1073,7 @@ fn parse_decision(
 async fn decide_application(
     auth: Auth<DecideApplication>,
     audit: Audit,
+    State(state): State<AppState>,
     input: Result<Json<Decision>, JsonRejection>,
 ) -> Result<Json<Application>, ApiError> {
     let Json(input) =
@@ -1052,6 +1098,7 @@ async fn decide_application(
         saved,
         &applicant,
         ApplicationAccess::Manager,
+        database_now(&state.db).await?,
     )?))
 }
 
@@ -1434,6 +1481,28 @@ async fn release(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_offers_expire_at_their_deadline() -> anyhow::Result<()> {
+        use db_enum::AttendanceStatus::{Confirmed, Expired, Pending};
+        let time = DateTimeWithTimeZone::parse_from_rfc3339;
+        let deadline = time("2027-01-10T05:00:00Z")?;
+        let mut offer = submitted(db_enum::ApplicationStatus::Accepted, true)?;
+        offer.attendance_status = Some(Pending);
+        offer.confirmation_deadline = Some(deadline);
+
+        assert_eq!(
+            attendance_status(&offer, time("2027-01-10T04:59:59Z")?),
+            Some(Pending)
+        );
+        assert_eq!(attendance_status(&offer, deadline), Some(Expired));
+        offer.attendance_status = Some(Confirmed);
+        assert_eq!(attendance_status(&offer, deadline), Some(Confirmed));
+        offer.attendance_status = Some(Pending);
+        offer.confirmation_deadline = None;
+        assert_eq!(attendance_status(&offer, deadline), Some(Pending));
+        Ok(())
+    }
 
     fn submitted(
         status: db_enum::ApplicationStatus,

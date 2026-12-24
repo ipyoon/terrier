@@ -23,7 +23,8 @@ use uuid::Uuid;
 
 use crate::{
     applications::{
-        applications_in, reviewer_status_filter, statement, submitted_form, with_applicant,
+        applications_in, attendance_status, database_now, reviewer_status_filter, statement,
+        submitted_form, with_applicant,
     },
     audit::{Audit, Scope},
     auth::policy::{ApplicationAccess, Auth, ExportApplications},
@@ -46,7 +47,7 @@ pub fn routes() -> Router<AppState> {
     )
 }
 
-/// Which submitted applications and answers to export. Name, email, status, decision and submission time are always included.
+/// Which submitted applications and answers to export. Name, email, status, decision, attendance and submission time are always included.
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct ExportRequest {
@@ -148,7 +149,7 @@ async fn export_applications(
         .iter()
         .map(|column| format!(", {}", column.id))
         .collect();
-    let (rows, forms) = audit
+    let (rows, forms, now) = audit
         .write(Scope::Hackathon(hackathon_id), None, |db| {
             Box::pin(async move {
                 let mut query = applications_in(hackathon_id, ApplicationAccess::Manager);
@@ -167,7 +168,7 @@ async fn export_applications(
                     rows = in_requested_order(rows, user_ids)?;
                 }
                 let reason = format!(
-                    "Exported {} applicants with columns: name, email, status, decision, submitted{column_ids}",
+                    "Exported {} applicants with columns: name, email, status, decision, attendance, submitted{column_ids}",
                     rows.len(),
                 );
                 db.execute_raw(statement(
@@ -191,16 +192,23 @@ async fn export_applications(
                     .into_iter()
                     .map(|(id, after_data)| Ok((id, submitted_form(id, after_data)?)))
                     .collect::<Result<_, ApiError>>()?;
-                Ok((rows, forms))
+                Ok((rows, forms, database_now(db).await?))
             })
         })
         .await?;
 
     // A byte order mark lets spreadsheet apps detect UTF-8 names.
     let mut csv = String::from("\u{feff}");
-    let header = ["Name", "Email", "Status", "Decision", "Submitted"]
-        .into_iter()
-        .chain(columns.iter().map(|column| column.label.as_str()));
+    let header = [
+        "Name",
+        "Email",
+        "Status",
+        "Decision",
+        "Attendance",
+        "Submitted",
+    ]
+    .into_iter()
+    .chain(columns.iter().map(|column| column.label.as_str()));
     push_row(&mut csv, header);
     let mut files = Vec::new();
     let mut paths = HashSet::new();
@@ -221,6 +229,10 @@ async fn export_applications(
         } else {
             "Undecided"
         };
+        let attendance = attendance_status(&model, now)
+            .as_ref()
+            .map(ActiveEnum::to_value)
+            .unwrap_or_default();
         let submitted = model
             .submitted_at
             .map(|at| {
@@ -299,6 +311,7 @@ async fn export_applications(
             applicant.email.as_str(),
             status.as_str(),
             decision,
+            attendance.as_str(),
             submitted.as_str(),
         ]
         .into_iter()

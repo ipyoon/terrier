@@ -1843,10 +1843,11 @@ async fn managers_export_submitted_applications_as_csv() -> anyhow::Result<()> {
     let lines: Vec<&str> = csv.split("\r\n").collect();
     assert_eq!(
         lines[0],
-        "\u{feff}\"Name\",\"Email\",\"Status\",\"Decision\",\"Submitted\",\"School\",\"Size\""
+        "\u{feff}\"Name\",\"Email\",\"Status\",\"Decision\",\"Attendance\",\"Submitted\",\"School\",\"Size\""
     );
     assert!(
-        lines[1].starts_with("\"hacker\",\"hacker@example.com\",\"pending\",\"Undecided\",\"20"),
+        lines[1]
+            .starts_with("\"hacker\",\"hacker@example.com\",\"pending\",\"Undecided\",\"\",\"20"),
         "{csv}"
     );
     assert!(lines[1].ends_with(",\"'=CMU\",\"Large\""), "{csv}");
@@ -1854,7 +1855,7 @@ async fn managers_export_submitted_applications_as_csv() -> anyhow::Result<()> {
     let (_, csv) = export(&app, &manager, "export", json!({"status": "accepted"})).await?;
     assert_eq!(
         csv,
-        "\u{feff}\"Name\",\"Email\",\"Status\",\"Decision\",\"Submitted\"\r\n"
+        "\u{feff}\"Name\",\"Email\",\"Status\",\"Decision\",\"Attendance\",\"Submitted\"\r\n"
     );
     let (status, csv) = export(
         &app,
@@ -1875,6 +1876,38 @@ async fn managers_export_submitted_applications_as_csv() -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(exports, 3);
+    fixture(
+        &app,
+        Scope::Hackathon(id),
+        format!(
+            "UPDATE application SET status='accepted',decision_released_at=clock_timestamp(),
+                attendance_status='confirmed' WHERE user_id='{}'",
+            hacker.user_id
+        ),
+    )
+    .await?;
+    let (_, csv) = export(&app, &manager, "export", json!({"status": "accepted"})).await?;
+    assert!(
+        csv.contains("\"hacker@example.com\",\"accepted\",\"Released\",\"confirmed\",\"20"),
+        "{csv}"
+    );
+    fixture(
+        &app,
+        Scope::Hackathon(id),
+        format!(
+            "UPDATE application SET attendance_status='pending',
+                confirmation_deadline=clock_timestamp() - interval '1 minute' WHERE user_id='{}'",
+            hacker.user_id
+        ),
+    )
+    .await?;
+    let (_, csv) = export(&app, &manager, "export", json!({"status": "accepted"})).await?;
+    assert!(
+        csv.contains("\"hacker@example.com\",\"accepted\",\"Released\",\"expired\",\"20"),
+        "{csv}"
+    );
+    let listed = release_targets(&app, &manager, "export").await?;
+    assert_eq!(listed[0]["attendance_status"], "expired", "{listed:?}");
 
     for (session, body, expected) in [
         (&staff, json!({}), StatusCode::FORBIDDEN),

@@ -574,7 +574,7 @@ export interface components {
       };
       message: string;
     };
-    /** @description Which submitted applications and answers to export. Name, email, status, decision and submission time are always included. */
+    /** @description Which submitted applications and answers to export. Name, email, status, decision, attendance and submission time are always included. */
     ExportRequest: {
       /** @description Question `id`s from the current form, in column order. Including a file question returns a ZIP archive with the CSV and each applicant's uploaded file for that question. */
       fields?: string[];

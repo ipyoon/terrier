@@ -9,11 +9,10 @@ import {
   matchesFilter,
   nextSort,
   type Question,
-  restoreView,
-  serializeView,
   type TableView,
   toggleValue,
 } from "./table-view.ts";
+import { restoreView, serializeView } from "./table-view-storage.ts";
 
 type Application = components["schemas"]["Application"];
 
@@ -142,6 +141,23 @@ void test("filters by status", () => {
   assert.deepEqual(applyView(applications, questions, view({ statuses: [] })), []);
 });
 
+void test("filters and sorts by attendance, keeping applicants without an offer last", () => {
+  const offers = [
+    { ...applications[0], attendance_status: "declined" },
+    applications[1],
+    { ...applications[2], status: "accepted", attendance_status: "confirmed" },
+  ];
+
+  assert.deepEqual(names(applyView(offers, questions, view({ attendance: ["confirmed", ""] }))), [
+    "alice",
+    "Bob",
+  ]);
+  const sorted = (direction: "asc" | "desc") =>
+    names(applyView(offers, questions, view({ sort: { column: "attendance", direction } })));
+  assert.deepEqual(sorted("asc"), ["Bob", "Carol", "alice"]);
+  assert.deepEqual(sorted("desc"), ["Carol", "Bob", "alice"]);
+});
+
 void test("filters choices, including unanswered questions", () => {
   assert.equal(matchesFilter(travel, "yes", { kind: "choices", values: ["yes"] }), true);
   assert.equal(matchesFilter(travel, undefined, { kind: "choices", values: ["yes"] }), false);
@@ -186,69 +202,6 @@ void test("toggles checkbox values and returns null once all are selected", () =
   assert.deepEqual(toggleValue(null, "b", all), ["a", "c"]);
   assert.deepEqual(toggleValue(["c"], "a", all), ["a", "c"]);
   assert.equal(toggleValue(["a", "c"], "b", all), null);
-});
-
-void test("restores a saved view", () => {
-  const saved: TableView = {
-    columns: ["travel", "age", "school"],
-    sort: { column: "field:age", direction: "desc" },
-    statuses: ["pending"],
-    decisions: ["Released"],
-    filters: {
-      travel: { kind: "choices", values: ["yes", ""] },
-      age: { kind: "range", min: 18, max: null },
-      school: { kind: "text", query: "cmu" },
-    },
-  };
-
-  assert.deepEqual(restoreView(serializeView(saved), questions), saved);
-});
-
-void test("drops saved columns, filters and sorts for questions no longer on the form", () => {
-  const saved = serializeView({
-    columns: ["gone", "travel", "travel"],
-    sort: { column: "field:gone", direction: "asc" },
-    statuses: ["pending", "unknown"],
-    decisions: null,
-    filters: {
-      gone: { kind: "text", query: "x" },
-      travel: { kind: "choices", values: ["yes", "old"] },
-    },
-  });
-
-  assert.deepEqual(restoreView(saved, questions), {
-    columns: ["travel"],
-    sort: null,
-    statuses: ["pending"],
-    decisions: null,
-    filters: { travel: { kind: "choices", values: ["yes"] } },
-  });
-});
-
-void test("drops saved filters that no longer fit the question", () => {
-  const saved = serializeView({
-    columns: ["travel", "age", "school"],
-    sort: null,
-    statuses: ["pending", "accepted", "waitlisted", "rejected", "withdrawn"],
-    decisions: null,
-    filters: {
-      travel: { kind: "text", query: "yes" },
-      age: { kind: "range", min: null, max: null },
-      school: { kind: "text", query: "  " },
-    },
-  });
-
-  assert.deepEqual(restoreView(saved, questions), view({ columns: ["travel", "age", "school"] }));
-});
-
-void test("starts from the default view when nothing readable was saved", () => {
-  assert.deepEqual(restoreView(null, questions), emptyView());
-  assert.deepEqual(restoreView("not json", questions), emptyView());
-  assert.deepEqual(restoreView("[1, 2]", questions), emptyView());
-  assert.deepEqual(
-    restoreView('{"columns": "travel", "sort": {"column": "name"}}', questions),
-    emptyView(),
-  );
 });
 
 void test("keeps historical choices on a current question and restores their filters", () => {
